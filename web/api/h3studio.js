@@ -2,6 +2,15 @@ import { api } from "/scripts/api.js";
 import { readApiResponse } from "./response.js";
 
 const PREFIX = "/h3studio";
+let mutate = (_session, run) => run();
+export const observeWriterMedia = callback => { mutate = callback; };
+export async function workspaceRequest(body) {
+  const response = await api.fetchApi(PREFIX + "/workspace", {
+    method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body),
+    ...(body.action === "write" && JSON.stringify(body).length < 16000 ? {keepalive:true} : {}),
+  });
+  return body.action === "preview" && response.ok ? response.blob() : readApiResponse(response);
+}
 
 async function request(path, options) {
   const response = await api.fetchApi(`${PREFIX}${path}`, options);
@@ -55,34 +64,38 @@ export function uploadMedia(sessionId, mode, files, replaceAssetId = null) {
   body.append("session_id", sessionId);
   body.append("mode", mode);
   for (const file of files) body.append("file", file);
-  const replace = replaceAssetId ? `?replace_asset_id=${encodeURIComponent(replaceAssetId)}` : "";
-  return request(`/media/upload${replace}`, { method: "POST", body });
+  const replace = replaceAssetId ? `&replace_asset_id=${encodeURIComponent(replaceAssetId)}` : "";
+  return mutate(sessionId, () => request(`/media/upload?session_id=${encodeURIComponent(sessionId)}${replace}`, { method: "POST", body }));
 }
 
 export const listMedia = (sessionId) => request(`/media?session_id=${encodeURIComponent(sessionId)}`);
-export async function editMedia(sessionId, assetId, options) {
+export function editMedia(sessionId, assetId, options) {
+  const run = () => mediaEditRequest(sessionId, assetId, options);
+  return options.action === "save" ? mutate(sessionId,run) : run();
+}
+async function mediaEditRequest(sessionId, assetId, options) {
   const response = await api.fetchApi(`${PREFIX}/media/${encodeURIComponent(assetId)}/edit`, {
     method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({session_id:sessionId,...options}),
   });
   if (["download", "audio"].includes(options.action) && response.ok) return response.blob();
   return readApiResponse(response);
 }
-export const removeMedia = (sessionId, assetId) => request(
+export const removeMedia = (sessionId, assetId) => mutate(sessionId, () => request(
   `/media/${encodeURIComponent(assetId)}?session_id=${encodeURIComponent(sessionId)}`,
   { method: "DELETE" },
-);
-export const clearMedia = (sessionId, mode) => request(
+));
+export const clearMedia = (sessionId, mode) => mutate(sessionId, () => request(
   `/media?session_id=${encodeURIComponent(sessionId)}&mode=${encodeURIComponent(mode)}`,
   { method: "DELETE" },
-);
-export const resampleMedia = (sessionId, assetId, options = {}) => post(
+));
+export const resampleMedia = (sessionId, assetId, options = {}) => mutate(sessionId, () => post(
   `/media/${encodeURIComponent(assetId)}/resample`,
   { session_id: sessionId, ...options },
-);
-export const reorderMedia = (sessionId, mode, assetIds) => post(
+));
+export const reorderMedia = (sessionId, mode, assetIds) => mutate(sessionId, () => post(
   "/media/reorder",
   { session_id: sessionId, mode, asset_ids: assetIds },
-);
+));
 export const getMediaManifest = (sessionId, mode) => request(
   `/media/manifest?session_id=${encodeURIComponent(sessionId)}&mode=${encodeURIComponent(mode)}`,
 );

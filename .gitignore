@@ -10,3 +10,5 @@ standalone/models/
 standalone/data/settings.json
 standalone/data/logs/
 standalone/data/tmp/
+
+standalone/data/__h3writer/

@@ -1,3 +1,4 @@
+import "./writer_book.mjs";
 import "./focus_lifecycle.mjs";
 import "./api_sampling.mjs";
 import "./api_transport.mjs";

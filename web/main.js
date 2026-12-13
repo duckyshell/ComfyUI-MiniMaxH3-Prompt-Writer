@@ -1,3 +1,4 @@
+import { createWriterWorkspace } from "./writer_workspace.js";
 import { referenceTextRemapper } from "./reference_labels.js";
 import { draftFile, draftFilename, parseDraft } from "./draft_files.js";
 import { createDesktopNotifications } from "./desktop_notifications.js";
@@ -361,6 +362,7 @@ const STYLE_MODULES = [
   "music",
   "responsive",
   "sequence",
+  "workspace",
 ];
 
 function injectStyles() {
@@ -405,7 +407,7 @@ function renderAsset(asset, index) {
   const destructiveDisabled = studio.requestBusy ? "disabled" : "";
   const tagDisabled = studio.requestBusy ? "disabled" : "";
   const draggable = studio.requestBusy ? "false" : "true";
-  const visual = asset.type === "audio"
+  const visual = asset.status === "missing" ? `<span class="h3ps-book-missing">Missing · Replace</span>` : asset.type === "audio"
     ? `<div class="h3ps-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>`
     : asset.preview_url
       ? `<span class="h3ps-thumb-backdrop" style="background-image:url('${asset.preview_url}')"></span><img class="h3ps-real-thumb" src="${asset.preview_url}" alt="">`
@@ -517,6 +519,7 @@ function renderImageInput() {
 }
 
 function renderMedia(mode) {
+  studio.book?.changed();
   mode = studio.sequence?.mediaMode(mode) ?? mode;
   studio.floatingMedia?.refresh();
   if (mode === "H3Image") renderImageInput();
@@ -647,7 +650,7 @@ function acceptMediaAssets(assets) {
     }
     studio.root.querySelector(".h3ps-editor-meta span:last-child").textContent = promptLengthMeta(studio.root.querySelector("[data-output]").value);
     updateBriefLayout(); renderPromptHighlights(); syncModifiedState(); saveCurrentModeDraft();
-  } else saveModeDrafts(localStorage, studio.modeDrafts);
+  } else if (!studio.book) saveModeDrafts(localStorage, studio.modeDrafts);
   studio.assets = assets;
   if (missing) showToast("Reference removed", "Removed references are marked in your text. Replace or remove them before Generate or Refine.");
 }
@@ -666,6 +669,7 @@ function bindMediaActions(mode, media = studio.root.querySelector("[data-h3ps-me
     button.addEventListener("click", (event) => {
       if (event.target.closest("button")) return;
       const asset = studio.assets.find((item) => item.id === button.dataset.assetId);
+      if (asset.status === "missing") return chooseMedia(mode,asset.id);
       if(asset.type === "image" || asset.type === "video"){if(!studio.requestBusy)studio.mediaEditor.open(asset,button);}
       else previewAsset(asset);
     });
@@ -951,7 +955,8 @@ async function clearCurrentMedia({ includePrompts = false } = {}) {
 function saveCurrentModeDraft() {
   if (!studio || !isPersistedDraftMode(studio.mode)) return;
   studio.modeDrafts[draftKey(studio.mode)] = currentDraftFields();
-  saveModeDrafts(localStorage, studio.modeDrafts);
+  if (studio.book) studio.book.changed();
+  else saveModeDrafts(localStorage, studio.modeDrafts);
 }
 
 function stashCurrentModeDraft() {
@@ -1011,7 +1016,8 @@ async function loadTextDraft(value) {
       if(value.content.instructions === null) delete studio.customSystemPrompts[profile];
       else studio.customSystemPrompts[profile]=value.content.instructions;
       saveCustomSystemPrompts(localStorage,studio.customSystemPrompts);
-      saveModeDrafts(localStorage,studio.modeDrafts); saveUserPreferences(localStorage,studio);
+      if (!studio.book) saveModeDrafts(localStorage,studio.modeDrafts);
+      saveUserPreferences(localStorage,studio);
       studio.root.querySelector("[data-duration-slider]").value=String(studio.durationSeconds);
       studio.root.querySelector("[data-duration-slider]").dispatchEvent(new Event("input"));
       syncWorkspace(); restoreModeDraft(mode); syncSystemPromptEditors();
@@ -1068,6 +1074,7 @@ function restoreModeDraft(mode) {
   updateMusicLyricsCount();
   renderPromptHighlights();
   syncModifiedState();
+  studio.book?.restoreVariant();
 }
 
 function syncWorkspace() {
@@ -1165,8 +1172,9 @@ function restoreDefaultDrafts(event) {
   }
   disarmDraftDefaults();
   studio.modeDrafts = {};
-  saveModeDrafts(localStorage, studio.modeDrafts);
+  if (!studio.book) saveModeDrafts(localStorage, studio.modeDrafts);
   restoreModeDraft(studio.mode);
+  studio.book?.changed(true);
   showToast("Default drafts restored", "Saved mode drafts were removed.");
 }
 
@@ -3480,6 +3488,7 @@ function createStudio() {
   root.querySelector("[data-duration-label]").textContent = `${studio.durationSeconds} seconds`;
   studio.aspectControl = bindAspectRatio(root.querySelector('[data-choice-toggle="aspect"]').closest(".h3ps-choice"), studio.aspectRatio, value => {
     studio.aspectRatio = value;
+    studio.book?.changed();
     saveUserPreferences(localStorage, studio);
   });
   syncTheme();
@@ -3517,6 +3526,7 @@ function createStudio() {
     if (!event.target.closest("[data-clear-control]")) setClearMenuOpen(false);
   });
   root.querySelectorAll("[data-workspace]").forEach((button) => button.addEventListener("click", () => {
+    if (studio.book) return studio.book.activate(button.dataset.workspace);
     const nextMode = button.dataset.workspace === "music" ? "Music3" : button.dataset.workspace === "image" ? "H3Image" : studio.lastVideoMode;
     if (!isGenerationModeAvailable(studio.selectedModel, nextMode)) return;
     if (nextMode === studio.mode) return;
@@ -3530,7 +3540,7 @@ function createStudio() {
     saveUserPreferences(localStorage, studio);
   }));
   root.querySelectorAll("[data-mode]").forEach((button) => button.addEventListener("click", () => {
-    if (!isGenerationModeAvailable(studio.selectedModel, button.dataset.mode)) return;
+    if (studio.book?.busy || !isGenerationModeAvailable(studio.selectedModel, button.dataset.mode)) return;
     if (button.dataset.mode === studio.mode) return;
     stashCurrentModeDraft();
     studio.mode = button.dataset.mode;
@@ -3545,7 +3555,7 @@ function createStudio() {
     placeImageSystemEditor(root.classList.contains("is-settings-open"));
   });
   root.querySelectorAll("[data-image-task]").forEach(button => button.addEventListener("click", () => {
-    if (studio.requestBusy || studio.imageTask === button.dataset.imageTask) return;
+    if (studio.requestBusy || studio.book?.busy || studio.imageTask === button.dataset.imageTask) return;
     stashCurrentModeDraft();
     studio.imageTask = button.dataset.imageTask;
     saveUserPreferences(localStorage, studio);
@@ -3553,6 +3563,7 @@ function createStudio() {
     restoreModeDraft("H3Image");
     rememberReferenceInsertTarget(currentBriefTextarea());
     renderImageInput();
+    studio.book?.changed();
   }));
   root.querySelector("[data-open-settings-header]").addEventListener("click", () => setSettingsOpen(true));
   root.querySelector("[data-open-settings]").addEventListener("click", () => setSettingsOpen(true));
@@ -3982,7 +3993,9 @@ function createStudio() {
   root.querySelector("[data-prompt-highlights]").addEventListener("click", () => editor.focus());
   studio.sequence = createSequenceWorkspace({
     root, icon, storage: localStorage, assets: () => studio.assets,
-    isBusy: () => studio.requestBusy,
+    get ownsWorkspace() { return Boolean(studio.book); },
+    onPersist: () => studio.book?.changed(),
+    isBusy: () => studio.requestBusy || Boolean(studio.book?.queue?.busy),
     snapshot: () => {
       if (!studio.selectedModel?.runtime_ready) throw new Error("Select a ready prompt model in Settings.");
       studio.modelSelectionRevision = (studio.modelSelectionRevision || 0) + 1;
@@ -4010,7 +4023,16 @@ function createStudio() {
   renderPromptHighlights();
   syncSystemPromptEditors();
   setMusicSystemPromptProfile(studio.musicSystemPromptProfile);
-  refreshModels();
+  studio.book = createWriterWorkspace({
+    studio, icon, escape:escapeHtml, uid:createSessionId, toast:showToast, fields:currentDraftFields,
+    clearPrompts:clearCurrentPrompts, clearMedia:clearCurrentMedia,
+    modified:syncModifiedState, refine:toggleRefine,
+    refresh() {
+      syncWorkspace(); restoreModeDraft(studio.mode); renderMedia(studio.mode);
+      syncRuntimeSummary(); syncSystemPromptEditors();
+    },
+  });
+  studio.book.open().then(refreshModels);
   return studio;
 }
 
@@ -4099,6 +4121,7 @@ function closeStudio() {
   const modal = studio.root.querySelector(".h3ps-modal");
   if (studio.mediaEditor?.close() === false) return false;
   if (studio.mediaComposer?.close() === false) return false;
+  studio.book?.close();
   studio.sequence?.leave();
   studioFocusEpoch++;
   setSettingsOpen(false);
@@ -4257,6 +4280,7 @@ document.addEventListener("keydown", (event) => {
   if (openComposer || openEditor) return;
   if (event.key === "Escape") {
     event.preventDefault();
+    if (studio.book?.escape()) return;
     if (!studio.root.querySelector("[data-clear-menu]").hidden) {
       setClearMenuOpen(false);
       return;

@@ -294,6 +294,7 @@ def commit_edit(store, session_id, asset_id, prepared):
     old_paths = [asset.get("_edited_path"), asset.get("_preview_path"), asset.get("_prepared_path"), asset.get("_contact_sheet_path")]
     old_paths += [f["path"] for f in asset.get("_frames", [])]
     was_staged = asset.get("status") == "needs_edit"
+    asset.pop("version_key", None)
     asset.update(prepared["processed"])
     non_reference = asset["type"] == "video" and asset["mode"] == "Reference" and not (2 <= (asset.get("duration") or 0) <= REFERENCE_DURATION_TOLERANCE_SECONDS)
     asset.update(edit=prepared["edit"], status="needs_edit" if non_reference else "ready", content_revision=prepared["revision"]+1,

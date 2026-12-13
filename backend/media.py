@@ -417,6 +417,7 @@ class MediaStore:
         ):
             shutil.rmtree(prepared["derived_dir"], ignore_errors=True)
             raise MediaError("MEDIA_CHANGED", "The video changed while it was being resampled. Try again.")
+        asset.pop("version_key", None)
         asset.update(prepared["processed"])
         asset["content_revision"] = prepared["content_revision"]
         old_paths = prepared["old_paths"]
@@ -444,6 +445,8 @@ class MediaStore:
         if session_id in self.sessions:
             self.touch(session_id)
         assets = [asset for asset in self.sessions.get(session_id, []) if asset["mode"] == mode and asset.get("status") != "needs_edit"]
+        if any(a.get("status") == "missing" for a in assets):
+            raise MediaError("MEDIA_MISSING", "Replace the missing source before continuing.")
         violations: list[dict[str, str]] = []
         if mode == "Reference":
             types = {asset["type"] for asset in assets}

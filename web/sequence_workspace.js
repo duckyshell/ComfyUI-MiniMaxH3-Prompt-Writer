@@ -48,7 +48,7 @@ export function createSequenceWorkspace(host) {
   root.querySelector(".h3ps-workspace").append(right);
   right.querySelector("[data-seq-copy-template]").value=state.copyFormat.template;
   right.querySelector("[data-seq-copy-separator]").value=displaySeparator(state.copyFormat.separator);
-  const persist = () => { try { saveSequence(host.storage,state); } catch(e) { host.error(e); } };
+  const persist = () => { try { if (host.ownsWorkspace) host.onPersist?.(); else saveSequence(host.storage,state); } catch(e) { host.error(e); } };
   const changed = () => { persist(); render(); };
   const controller = createSequenceController({state, snapshot:host.snapshot, prepare:host.prepare, run:host.run, cancel:host.cancel,
     changed, progressChanged:render, error:host.error, settled:host.settled, busyChanged(busy) { if(busy) selection=null; host.busy(busy); left.inert=busy; render(); } });
@@ -252,7 +252,7 @@ export function createSequenceWorkspace(host) {
       if(!el.closest('[data-h3ps-media]') && !el.closest('[data-seq-slot].is-selecting')) { selection=null; sync(); }
     }
     if(el.closest("[data-seq-generate]")) { event.stopImmediatePropagation(); controller.busy ? controller.cancel() : controller.start(primaryAction()); }
-    if(el.closest("[data-workspace]")) setEnabled(false);
+    if(!host.ownsWorkspace && el.closest("[data-workspace]")) setEnabled(false);
     if(el.closest("[data-clear-prompts], [data-clear-all]")) {
       event.stopImmediatePropagation(); if(controller.busy) return;
       state.brief=""; state.chunks.forEach(c=>{c.prompt="";delete c.attention;c.undo=[];c.redo=[];}); left.querySelector("[data-seq-brief]").value=""; changed();
@@ -308,7 +308,7 @@ export function createSequenceWorkspace(host) {
   if(typeof ResizeObserver!=="undefined") { const observer=new ResizeObserver(()=>{if(enabled && !reader) right.querySelectorAll("[data-seq-prompt]").forEach(fit);}); observer.observe(right); }
   render();
   return { get active(){return enabled;}, get reader(){return reader;}, state, controller, setActive:setEnabled,
-    loadDraft(value){
+    loadDraft(value, activate = true){
       if(controller.busy) return;
       Object.assign(state,value); aspectControl.update(state.aspectRatio); refineDrafts.clear(); selection=null; activeTarget=null;
       left.querySelector("[data-seq-brief]").value=state.brief;
@@ -316,7 +316,7 @@ export function createSequenceWorkspace(host) {
       left.querySelector("[data-seq-default]").value=state.defaultDuration;
       right.querySelector("[data-seq-copy-template]").value=state.copyFormat.template;
       right.querySelector("[data-seq-copy-separator]").value=displaySeparator(state.copyFormat.separator);
-      setReader(false); persist(); setEnabled(true); render();
+      setReader(false); persist(); setEnabled(activate); render();
     },
     mediaMode:mode=>enabled?"Reference":mode,
     refresh(){ if(enabled && !controller.busy && reconcileMedia(state,host.assets())) persist(); render(); },

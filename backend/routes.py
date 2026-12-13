@@ -32,6 +32,7 @@ from .runtime_diagnostics import get_gguf_runtime_diagnostics
 from .system_prompts import SystemPromptError, system_prompt_for_mode
 from .version import VERSION
 from .sequence_routes import register_sequence_routes
+from .workspace_routes import register_workspace_routes
 
 
 ROUTE_PREFIX = "/h3studio"
@@ -85,16 +86,30 @@ def _invalidate_generation_cache(session_id: str, mode: str) -> None:
     GENERATION_CACHE_ACCESS.pop(key, None)
 
 
-def _generation_busy_error() -> web.Response | None:
+FROZEN_SESSIONS: set[str] = set()
+
+
+def _media_locked(session_id=None):
+    if STATE["media_mutation_active"]:
+        return True
+    if STATE["active_request_id"] is None:
+        return False
+    # Only Writer-owned private job snapshots permit concurrent work. Ordinary
+    # requests, the active job, cleanup and Sequence retain the full barrier.
+    frozen = STATE.get("frozen_session")
+    return not frozen or not session_id or frozen == session_id
+
+
+def _generation_busy_error(session_id=None) -> web.Response | None:
     with STATE_LOCK:
-        if STATE["active_request_id"] is None and not STATE["media_mutation_active"]:
+        if not _media_locked(session_id):
             return None
     return _error("GENERATION_BUSY", "Media cannot be changed while H3 Prompt Writer is busy.", status=409)
 
 
-def _claim_media_mutation() -> bool:
+def _claim_media_mutation(session_id=None) -> bool:
     with STATE_LOCK:
-        if STATE["active_request_id"] is not None or STATE["media_mutation_active"]:
+        if _media_locked(session_id):
             return False
         STATE["media_mutation_active"] = True
     return True
@@ -145,6 +160,7 @@ async def _cleanup_expired_state(*, now: float | None = None) -> None:
         current_time = time.monotonic() if now is None else now
         expired_directories = STORE.expire_sessions(now=current_time, max_age_seconds=SESSION_TTL_SECONDS)
         expired_sessions = {path.name for path in expired_directories}
+        FROZEN_SESSIONS.difference_update(expired_sessions)
         expired_cache_keys = {
             key
             for key, accessed_at in GENERATION_CACHE_ACCESS.items()
@@ -163,7 +179,7 @@ async def _cleanup_expired_state(*, now: float | None = None) -> None:
         _release_media_mutation()
 
 
-def _claim_generation_request() -> str | None:
+def _claim_generation_request(session_id=None) -> str | None:
     request_id = str(uuid4())
     with STATE_LOCK:
         if STATE["active_request_id"] is not None or STATE["media_mutation_active"]:
@@ -171,6 +187,7 @@ def _claim_generation_request() -> str | None:
         STATE.update({
             "phase": "preparing",
             "active_request_id": request_id,
+            "frozen_session": session_id if isinstance(session_id, str) and session_id in FROZEN_SESSIONS else None,
             "selected_model_id": None,
             "selected_model_family": None,
             "selected_model_endpoint": None,
@@ -218,6 +235,7 @@ def _release_generation_request(request_id: str) -> None:
         STATE.update({
             "phase": "idle",
             "active_request_id": None,
+            "frozen_session": None,
             "cancel_requested": False,
             "pending_unload_family": None,
             "pending_unload_model_id": None,
@@ -709,7 +727,7 @@ async def generate(request: web.Request) -> web.Response:
         code = error.code if isinstance(error, MediaError) else "GUIDE_LOAD_FAILED"
         return _error(code, str(error), status=500)
 
-    request_id = _claim_generation_request()
+    request_id = _claim_generation_request(body["session_id"])
     if request_id is None:
         return _error("GENERATION_BUSY", "Another H3 Prompt Writer request is already running.", status=409)
     try:
@@ -914,7 +932,7 @@ async def refine(request: web.Request) -> web.Response:
         code = error.code if isinstance(error, MediaError) else "GUIDE_LOAD_FAILED"
         return _error(code, str(error), status=500)
 
-    request_id = _claim_generation_request()
+    request_id = _claim_generation_request(body["session_id"])
     if request_id is None:
         return _error("GENERATION_BUSY", "Another H3 Prompt Writer request is already running.", status=409)
     try:
@@ -1007,7 +1025,8 @@ async def refine(request: web.Request) -> web.Response:
 
 @routes.post(f"{ROUTE_PREFIX}/media/upload")
 async def upload_media(request: web.Request) -> web.Response:
-    busy = _generation_busy_error()
+    hint = request.query.get("session_id")
+    busy = _generation_busy_error(hint)
     if busy is not None:
         return busy
     try:
@@ -1071,7 +1090,9 @@ async def upload_media(request: web.Request) -> web.Response:
                     if size > MAX_FILE_BYTES:
                         raise MediaError("MEDIA_TOO_LARGE", "A media file cannot exceed 1 GB.")
                     output.write(chunk)
-            if not media_claimed and not _claim_media_mutation():
+            if hint and hint != session_id:
+                raise MediaError("INVALID_SESSION", "The media upload belongs to a different work.")
+            if not media_claimed and not _claim_media_mutation(session_id):
                 raise MediaError("GENERATION_BUSY", "Media cannot be changed while H3 Prompt Writer is generating or refining.")
             media_claimed = True
             if replace_asset_id:
@@ -1212,7 +1233,7 @@ async def edit_media(request: web.Request) -> web.StreamResponse:
     body = await _json_body(request)
     if not isinstance(body, dict) or body.get("action") not in {"preview", "save", "download", "frame", "source", "audio"}:
         return _error("INVALID_EDIT", "Select a valid media edit action.", status=400)
-    if not _claim_media_mutation():
+    if not _claim_media_mutation(body.get("session_id")):
         return _error("GENERATION_BUSY", "Wait for the current Writer operation to finish.", status=409)
     prepared = None
     try:
@@ -1263,7 +1284,7 @@ async def edit_media(request: web.Request) -> web.StreamResponse:
 
 @routes.delete(f"{ROUTE_PREFIX}/media/{{asset_id}}")
 async def remove_media(request: web.Request) -> web.Response:
-    busy = _generation_busy_error()
+    busy = _generation_busy_error(request.query.get("session_id"))
     if busy is not None:
         return busy
     try:
@@ -1280,7 +1301,7 @@ async def remove_media(request: web.Request) -> web.Response:
 
 @routes.delete(f"{ROUTE_PREFIX}/media")
 async def clear_media(request: web.Request) -> web.Response:
-    busy = _generation_busy_error()
+    busy = _generation_busy_error(request.query.get("session_id"))
     if busy is not None:
         return busy
     try:
@@ -1297,11 +1318,8 @@ async def clear_media(request: web.Request) -> web.Response:
 
 @routes.post(f"{ROUTE_PREFIX}/media/{{asset_id}}/resample")
 async def resample_media(request: web.Request) -> web.Response:
-    busy = _generation_busy_error()
-    if busy is not None:
-        return busy
     body = await _json_body(request)
-    if not _claim_media_mutation():
+    if not _claim_media_mutation((body or {}).get("session_id")):
         return _error("GENERATION_BUSY", "Media cannot be changed while H3 Prompt Writer is generating or refining.", status=409)
     prepared: dict[str, Any] | None = None
     try:
@@ -1341,13 +1359,10 @@ async def resample_media(request: web.Request) -> web.Response:
 
 @routes.post(f"{ROUTE_PREFIX}/media/reorder")
 async def reorder_media(request: web.Request) -> web.Response:
-    busy = _generation_busy_error()
-    if busy is not None:
-        return busy
     body = await _json_body(request)
     if body is None or body.get("mode") not in MODE_LIMITS or not isinstance(body.get("asset_ids"), list):
         return _error("INVALID_REQUEST", "Mode and ordered asset IDs are required.", status=400)
-    busy = _generation_busy_error()
+    busy = _generation_busy_error(body.get("session_id"))
     if busy is not None:
         return busy
     try:
@@ -1362,3 +1377,4 @@ async def reorder_media(request: web.Request) -> web.Response:
 
 
 register_sequence_routes(routes, sys.modules[__name__])
+register_workspace_routes(routes, sys.modules[__name__])

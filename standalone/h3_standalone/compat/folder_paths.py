@@ -21,3 +21,8 @@ def get_temp_directory() -> str:
     path = Path(value) if value else Path.cwd() / "data" / "tmp"
     path.mkdir(parents=True, exist_ok=True)
     return str(path.resolve())
+
+
+def get_user_directory() -> str:
+    """Portable data is a sibling of tmp, never inside the vendored extension."""
+    return str(Path(os.environ.get("H3_STANDALONE_DATA") or Path.cwd() / "data").resolve())

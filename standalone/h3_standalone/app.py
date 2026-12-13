@@ -33,6 +33,7 @@ def _prepare_environment(settings: Settings) -> None:
     roots = [local_models, *settings.model_roots]
     os.environ["H3_STANDALONE_MODEL_ROOTS"] = os.pathsep.join(str(path) for path in roots)
     os.environ["H3_STANDALONE_TEMP"] = str(temp_root)
+    os.environ["H3_STANDALONE_DATA"] = str(PACKAGE_ROOT / "data")
 
     compat_dir = Path(__file__).resolve().parent / "compat"
     for path in (settings.upstream_repo, compat_dir):

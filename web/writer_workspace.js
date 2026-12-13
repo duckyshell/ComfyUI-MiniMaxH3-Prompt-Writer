@@ -1,0 +1,315 @@
+import { observeWriterMedia, workspaceRequest } from "./api/h3studio.js";
+import { createBookStorage } from "./book_storage.js";
+import { createBookTabs } from "./book_tabs.js";
+import { clone, currentWork, freshWork, keyFor, mediaRefs, newBook, restoreChoice, spaceFor } from "./writer_book.js";
+
+// The existing editors are projections of one work at a time. Never use a
+// different tab's live session or reassign a draft by its displayed name.
+export function createWriterWorkspace(host) {
+  const { studio, icon, escape, uid, toast } = host;
+  const { root } = studio;
+  const find = sel => root.querySelector(sel);
+  const panel = find(".h3ps-input-panel");
+  const output = find("[data-output]");
+  const warning = document.createElement("button");
+  warning.type = "button";
+  warning.className = "h3ps-book-warning";
+  warning.hidden = true;
+  panel.prepend(warning);
+  let book, switching = false, opening = true, undoTimer, failedOpen = false;
+  const current = () => currentWork(book);
+  const group = () => book.groups[book.space];
+  const visible = () => book && book.space !== "music" && !studio.sequence.active;
+  const status = new Map();
+  const storage = createBookStorage({
+    uid, storage:localStorage, request:workspaceRequest,
+    onError:problem, onSaved:() => { if (!failedOpen && studio.assets.every(a => a.version_key)) warning.hidden = true; },
+  });
+  const tabs = createBookTabs({ root, icon, escape, select:id => activate(book.space,id), action,
+    rename(id,name) { group().tabs.find(t => t.id === id).name = name; changed(true); } });
+  const thumbs = new Map();
+  const context = {
+    host, current, storage, get book() { return book; }, visible, action, openWork, changed, capture,
+    remember, draw, thumbnails, ready, status, prepare:() => changed(true),
+  };
+  const historyView = host.history?.(context);
+  const queue = host.queue?.(context);
+
+  function problem(error) {
+    warning.hidden = false;
+    warning.textContent = "Not saved · Retry";
+    warning.title = error.message;
+    toast("Writer not saved", error.message, null, { label:"Retry", onClick:retry }, {durationMs:12000});
+  }
+
+  async function retry() {
+    if (failedOpen) return open();
+    try {
+      await storage.pin(studio.sessionId,studio.assets);
+      await changed(true);
+    } catch (error) { problem(error); }
+  }
+  warning.onclick = retry;
+
+  function ready() {
+    if (opening || switching || storage.busy || studio.requestBusy || failedOpen) {
+      toast("Please wait",failedOpen ? "Retry opening Writer storage first." : "Finish the current operation before switching work.");
+      return false;
+    }
+    if (studio.assets.some(a => !a.version_key)) {
+      problem(new Error("Keep this tab open and retry saving the media first."));
+      return false;
+    }
+    return true;
+  }
+
+  function thumbnails() {
+    const targets = root.querySelectorAll("img[data-book-thumb]");
+    const visibleKeys = new Set(Array.from(targets, img => img.dataset.bookThumb));
+    for (const [key,url] of thumbs) if (!visibleKeys.has(key)) {
+      if (url) URL.revokeObjectURL(url);
+      thumbs.delete(key);
+    }
+    for (const img of targets) {
+      const key = img.dataset.bookThumb;
+      if (thumbs.has(key)) {
+        const url = thumbs.get(key);
+        if (url && img.src !== url) img.src = url;
+        continue;
+      }
+      thumbs.set(key,null);
+      storage.call("preview",{key}).then(blob => {
+        if (!thumbs.has(key) || thumbs.get(key)) return;
+        const url = URL.createObjectURL(blob);
+        thumbs.set(key,url);
+        for (const el of root.querySelectorAll("img[data-book-thumb]")) {
+          if (el.dataset.bookThumb === key) el.src = url;
+        }
+      }).catch(() => { img.hidden = true; });
+    }
+  }
+
+  function draw() {
+    if (!book || switching || opening) return;
+    const advanced = visible();
+    root.classList.toggle("has-work-tabs",advanced);
+    tabs.render(group(),advanced,t => queue?.state(t) || status.get(t.id));
+    historyView?.sync();
+    queue?.sync();
+    thumbnails();
+  }
+
+  function capture() {
+    if (!book || switching || opening) return;
+    const work = current();
+    work.mode = studio.mode;
+    if (book.space === "image") work.imageTask = studio.imageTask;
+    const key = keyFor(work);
+    studio.modeDrafts[key] = host.fields();
+    work.drafts = clone(studio.modeDrafts);
+    work.duration = studio.durationSeconds;
+    work.ratio = studio.aspectRatio;
+    work.media = mediaRefs(studio.assets);
+    work.variants[key] = {
+      baseline:studio.lastModelPrompt, meta:studio.lastModelMeta, restore:studio.refineRestore,
+      instruction:find("[data-refine-instruction]").value,
+    };
+    if (book.space === "video") {
+      work.sequence = clone(studio.sequence.state);
+      work.inSequence = studio.sequence.active;
+    }
+    return work;
+  }
+
+  function changed(immediate = false) {
+    if (!book || opening || switching || failedOpen) return;
+    capture();
+    draw();
+    if (studio.assets.some(a => !a.version_key)) return;
+    return storage.write(book,immediate);
+  }
+
+  function restoreVariant() {
+    if (!book) return;
+    const work = current(), saved = work.variants[keyFor({mode:studio.mode,imageTask:studio.imageTask})];
+    find("[data-refine-instruction]").value = saved?.instruction || "";
+    if (!saved) return;
+    studio.lastModelPrompt = saved.baseline;
+    studio.lastModelMeta = saved.meta;
+    studio.refineRestore = saved.restore;
+    find("[data-refine-restore]").hidden = !saved.restore;
+    host.modified();
+  }
+
+  async function apply(space, work, install = () => {}) {
+    const old = studio.sessionId;
+    switching = true;
+    const area = find(".h3ps-workspace");
+    area.inert = true;
+    try {
+      const session = await storage.restore(work.media);
+      historyView?.close(false);
+      tabs.dismiss();
+      install();
+      book.space = space;
+      group().active = work.id;
+      studio.sessionId = session.session_id;
+      studio.assets = session.assets;
+      studio.mediaFilter = "all";
+      studio.modeDrafts = clone(work.drafts);
+      studio.mode = work.mode;
+      studio.imageTask = currentWork(book,"image").imageTask;
+      studio.lastVideoMode = currentWork(book,"video").mode;
+      studio.durationSeconds = work.duration;
+      studio.aspectRatio = work.ratio;
+      studio.aspectControl.update(work.ratio);
+      const slider = find("[data-duration-slider]");
+      slider.value = String(work.duration);
+      slider.dispatchEvent(new Event("input"));
+      host.refine(false);
+      if (work.sequence) studio.sequence.loadDraft(clone(work.sequence), work.inSequence);
+      else studio.sequence.setActive(false);
+      host.refresh();
+      panel.scrollTop = 0;
+      output.scrollTop = 0;
+      find("[data-reference-peek]").hidden = true;
+      if (session.assets.some(a => a.status === "missing")) {
+        toast("Missing source","Choose Replace on the marked card to relink it. Its reference number is reserved.",null,null,{durationMs:12000});
+      }
+      if (old && old !== studio.sessionId) await storage.release(old);
+      return true;
+    } catch (error) {
+      if (opening) throw error;
+      toast("Could not open work", error.message);
+      return false;
+    } finally {
+      switching = false;
+      area.inert = false;
+      changed(true);
+    }
+  }
+
+  async function activate(space,id) {
+    if (!ready()) return;
+    if (book.space === space && (!id || id === group().active)) return;
+    const next = book.groups[space];
+    const work = next.tabs.find(t => t.id === (id || next.active));
+    if (!work) return;
+    if (queue?.busy && (space === "music" || work.inSequence)) {
+      toast("Queue active","Music 3 and Sequence become available after the Writer queue finishes.");
+      return;
+    }
+    capture();
+    await apply(space,work);
+  }
+
+  async function openWork(work) {
+    if (!ready()) return;
+    capture();
+    return apply(book.space,work,() => { group().next++; group().tabs.push(work); });
+  }
+
+  function remember(work, title, detail, index = group().tabs.findIndex(t => t.id === work.id)) {
+    capture();
+    const after = group().tabs.find(t => t.id === work.id);
+    book.undo = { space:book.space, work, index, after:after ? JSON.stringify(after) : null, until:Date.now()+15000 };
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => { book.undo = null; changed(true); }, 15000);
+    changed(true);
+    toast(title,detail,null,{label:"Undo",onClick:undo},{durationMs:15000});
+  }
+
+  async function undo() {
+    if (!ready() || !book.undo) return;
+    capture();
+    const entry = book.undo, {index,replace,fork} = restoreChoice(book,entry);
+    const target = book.groups[entry.space];
+    const restored = clone(entry.work);
+    if (fork || queue?.has(restored.id)) {
+      restored.id = uid();
+      restored.name = restored.name.slice(0,68) + " · restored";
+    }
+    if (await apply(entry.space,restored,() => {
+      if (replace && restored.id === entry.work.id) target.tabs[index] = restored;
+      else target.tabs.splice(index,0,restored);
+      book.undo = null;
+    })) {
+      clearTimeout(undoTimer);
+      if (fork) toast("Restored in a separate tab","Your newer edits are unchanged.");
+    }
+  }
+
+  async function action(kind,id) {
+    if (!ready()) return;
+    capture();
+    const g = group();
+    if (kind === "new" || kind === "duplicate") {
+      return openWork(freshWork(book,uid,kind === "duplicate" ? current() : null));
+    }
+    const index = g.tabs.findIndex(t => t.id === id);
+    if (index < 0) return;
+    const before = clone(g.tabs[index]);
+    if (kind === "close") {
+      if (g.tabs.length === 1) return;
+      if (queue?.has(id)) {
+        toast("Work in progress","Cancel the request or remove it from the queue before closing this tab.");
+        return;
+      }
+      if (g.active === id) {
+        const neighbor = g.tabs[index+1] || g.tabs[index-1];
+        if (!await apply(book.space,neighbor,() => {
+          book.undo = { space:book.space, work:before, index };
+          g.tabs.splice(index,1);
+        })) return;
+      } else g.tabs.splice(index,1);
+      remember(before,"Tab closed",before.name,index);
+    } else {
+      const ok = kind === "prompts" ? host.clearPrompts({notify:false})
+        : await host.clearMedia({includePrompts:kind === "all"});
+      if (!ok) return;
+      remember(before,kind === "all" ? "Current mode cleared" : kind === "media" ? "Media cleared" : "Prompts cleared",before.name,index);
+    }
+  }
+
+  async function open() {
+    opening = true;
+    failedOpen = false;
+    const area = find(".h3ps-workspace");
+    area.inert = true;
+    try {
+      const saved = await storage.open();
+      book = saved || newBook(studio,localStorage,uid);
+      const interrupted = book.jobs || [];
+      book.jobs = [];
+      book.undo = null;
+      await apply(book.space,current());
+      observeWriterMedia(storage.mutation);
+      if (interrupted.length) {
+        for (const job of interrupted) status.set(job.id,{ type:"error", label:"!", title:"Interrupted · not resubmitted" });
+        toast("Writer restarted","Unfinished requests were not sent again. Review marked tabs before generating.");
+      }
+      warning.hidden = true;
+    } catch (error) {
+      failedOpen = true;
+      problem(error);
+    } finally {
+      opening = false;
+      area.inert = false;
+      draw();
+      if (!failedOpen && book) changed(true);
+    }
+  }
+
+  root.addEventListener("input",e => {
+    if (e.target.matches("[data-duration-slider], [data-refine-instruction]")) changed();
+  });
+  window.addEventListener("pagehide",() => changed(true));
+  document.addEventListener("visibilitychange",() => {
+    if (document.visibilityState === "hidden") changed(true);
+  });
+  return { open, activate, changed, restoreVariant, draw, queue, historyView, storage, ready,
+    close() { tabs.dismiss(); historyView?.close(false); changed(true); },
+    escape:() => tabs.escape() || historyView?.escape(),
+    get busy() { return switching || opening || storage.busy; },
+  };
+}

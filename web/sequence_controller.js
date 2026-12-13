@@ -1,3 +1,4 @@
+import { createSessionId } from "./compat.js";
 import { replacePrompt, sequenceInputs } from "./sequence_state.js";
 
 // Only complete, owned responses replace the working text. Progress is ephemeral.
@@ -17,7 +18,7 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
       if (active) return;
       const targets = state.chunks.filter(c => action === "all" || (action === "missing" ? !c.prompt.trim() || c.attention : c.id === chunkId));
       if (!targets.length) return;
-      const op = { id: globalThis.crypto.randomUUID(), session, cancelled: false, sent: false };
+      const op = { id: createSessionId(), session, cancelled: false, sent: false };
       let expected, pending, stoppedForAttention = false;
       try {
         const payload = structuredClone({ ...snapshot(), sequence: sequenceInputs(state), action, chunk_id: chunkId, instruction, operation_id: op.id });

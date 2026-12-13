@@ -1,3 +1,5 @@
+import { createSessionId } from "./compat.js";
+
 export const SEQUENCE_STORAGE_KEY = "h3ps-sequence-v1";
 export const DEFAULT_SEQUENCE_INSTRUCTIONS = `Write only this target clip as a complete standalone MiniMax H3 prompt using the supplied official guide. Keep its required sections, local 0-to-duration timing, and request-local shot numbering starting at [Shot 1] without an opening cut timestamp. Sequence intervals are context, never output labels.
 The brief and explicit instructions govern intent. Use current effective media for visual evidence and reference roles, and actual accepted neighbors for continuity. Continue the preceding ending without replaying completed events; approach a following accepted opening. Re-establish the scene and subjects so this prompt works independently. Only current media labels exist in this request. First and Last constrain only their assigned boundary; an appearance reference supplies the requested traits, not a new setting.
@@ -31,7 +33,7 @@ The current chunk's instruction takes priority for that interval. Explicit user 
 export const MAX_CHUNK_DURATION = 15;
 export const duration = (value) => Math.max(1, Math.min(MAX_CHUNK_DURATION, Math.round(Number(value) || 10)));
 export function newChunk(seconds = 10) {
-  return { id: globalThis.crypto.randomUUID(), duration: duration(seconds), instruction: "", prompt: "", additions: [], exclusions: [], undo: [], redo: [] };
+  return { id: createSessionId(), duration: duration(seconds), instruction: "", prompt: "", additions: [], exclusions: [], undo: [], redo: [] };
 }
 export const INITIAL_SEQUENCE_BRIEF = `An animated character sings while moving naturally through a simple scene.
 Around 6 seconds, the character starts a small dance and keeps singing through the end.`;

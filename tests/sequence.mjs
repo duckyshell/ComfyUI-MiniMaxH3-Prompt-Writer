@@ -26,6 +26,30 @@ test("stream only delivers whole chunk messages, requires terminal completion",a
   }
 });
 
+test("Writer can create chunks and target a run on HTTP without crypto.randomUUID",async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis,"crypto");
+  const getRandomValues = crypto.getRandomValues.bind(crypto);
+  Object.defineProperty(globalThis,"crypto",{configurable:true,value:{getRandomValues}});
+  try {
+    const state = newSequence();
+    addChunk(state);
+    const ids = state.chunks.map(c => c.id);
+    const controller = createSequenceController({
+      state, snapshot:() => ({}), prepare:async () => true,
+      run:async ({operation_id},emit) => {
+        ids.push(operation_id);
+        for (const c of state.chunks) emit({type:"chunk",chunk_id:c.id,operation_id,prompt:"Done"});
+      },
+      error:assert.fail,
+    });
+    await controller.start();
+    assert.equal(new Set(ids).size,3);
+    for (const id of ids) assert.match(id,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  } finally {
+    Object.defineProperty(globalThis,"crypto",descriptor);
+  }
+});
+
 test("early cancellation is re-sent on lease acquisition and commits only owned chunks",async()=>{
   const state=newSequence();addChunk(state);let emit,payload;const done=deferred();const cancelled=[];
   const controller=createSequenceController({state,snapshot:()=>({}),prepare:async()=>true,

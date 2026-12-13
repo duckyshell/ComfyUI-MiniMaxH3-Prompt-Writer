@@ -175,6 +175,18 @@ class _QuietThreadingHTTPServer(ThreadingHTTPServer):
 
 
 class ApiProviderBackendTests(unittest.TestCase):
+    def test_output_budget_is_not_the_shared_context_window(self):
+        for fields, output_limit in [
+            ({}, None),
+            ({"max_output_tokens": 4096}, 4096),
+            ({"top_provider": {"max_completion_tokens": 4096}}, 4096),
+            ({"top_provider": {"max_completion_tokens": 4096, "context_length": 32768}}, 4096),
+        ]:
+            with self.subTest(fields=fields):
+                model = self.backend._model_info(self._connection(), {"id":"local-fixture", **fields})
+                self.assertEqual(model["model_context_limit"], 32768)
+                self.assertEqual(model["max_output_tokens"], output_limit)
+
     @classmethod
     def setUpClass(cls):
         cls.server = _QuietThreadingHTTPServer(("127.0.0.1", 0), _FakeApiHandler)

@@ -319,6 +319,36 @@ class SequencePlanTests(unittest.TestCase):
 
 
 class SequenceBatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_media_ends_the_stream_cleanly_and_releases_the_next_request(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from backend.media import MediaError
+
+        services, calls, _, _ = self.services()
+        services.ROUTE_PREFIX = "/writer"
+        services._json_body = lambda request: request.json()
+        app = web.Application()
+        routes = web.RouteTableDef()
+        register_sequence_routes(routes, services)
+        app.add_routes(routes)
+
+        async def submit():
+            response = await client.post("/writer/sequence", json=body(draft(1)))
+            self.assertEqual(response.status, 200)
+            return [json.loads(line) for line in (await response.text()).splitlines()]
+
+        async with TestClient(TestServer(app)) as client:
+            with patch("backend.sequence_routes.snapshot_media", side_effect=MediaError("MEDIA_NOT_FOUND","Reference removed")):
+                failed = await submit()
+            self.assertEqual([e["type"] for e in failed], ["started", "error"])
+            self.assertEqual(failed[-1]["code"], "MEDIA_NOT_FOUND")
+            self.assertIsNone(failed[-1]["details"])
+            self.assertFalse(ACTIVE_OPERATIONS)
+            completed = await submit()
+            self.assertEqual(completed[-1]["type"], "done")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.releases, ["lease", "lease"])
+
     async def test_sequence_shares_writer_lease_without_touching_single_generation_cache(self):
         from backend import routes
         services, calls, _, _ = self.services()

@@ -564,7 +564,7 @@ def process_video(
     if not duration or duration <= 0:
         raise MediaError("MEDIA_DECODE_FAILED", "Video duration could not be determined.")
     count = _selected_frame_count(frame_count_mode)
-    margin = min(0.25, duration * 0.03)
+    margin = 0 if include_endpoints else min(0.25, duration * 0.03)
     span = duration - 2 * margin
     offsets = (0.0, -0.22, 0.22, -0.11, 0.11)
     offset = offsets[sample_index % len(offsets)]
@@ -582,18 +582,28 @@ def process_video(
         video = next(iter(container.streams.video), None)
         if video is None or video.time_base is None:
             raise MediaError("MEDIA_DECODE_FAILED", "Video stream metadata could not be determined.")
+        tick = float(video.time_base)
+        origin = float((video.start_time or 0) * video.time_base)
+        stop = end if end is not None else metadata["duration"]
         for index, timestamp in enumerate(times):
-            origin = float((video.start_time or 0) * video.time_base)
-            target_time = origin + start + timestamp
-            target_pts = max(0, int(target_time / float(video.time_base)))
-            container.seek(target_pts, stream=video, backward=True, any_frame=False)
+            # Keep seeks bounded for long, not-yet-trimmed uploads. In particular
+            # never start on a keyframe at the exclusive end of the selection.
+            seek_time = origin + min(start + timestamp, max(start, stop - tick))
+            container.seek(int(seek_time / tick), stream=video, backward=True, any_frame=False)
             selected = None
             for decoded in container.decode(video):
+                if decoded.time is None:
+                    continue
+                t = float(decoded.time) - origin
+                # Match video export. If the next frame is outside the cut, use
+                # the last *permitted* one, not the first frame of the next shot.
+                if t >= stop:
+                    break
+                if t < start - .00001:
+                    continue
                 selected = decoded
-                frame_time = decoded.time
-                if frame_time is None and decoded.pts is not None:
-                    frame_time = float(decoded.pts * video.time_base)
-                if frame_time is not None and frame_time >= target_time:
+                actual_time = max(0.0, t - start)
+                if actual_time + 1e-9 >= timestamp:
                     break
             if selected is None:
                 continue
@@ -603,7 +613,7 @@ def process_video(
             image.thumbnail((768, 768), Image.Resampling.LANCZOS)
             frame_path = target_dir / f"frame_{index:02d}.jpg"
             image.save(frame_path, "JPEG", quality=88, optimize=True)
-            frames.append({"timestamp": round(timestamp, 3), "path": str(frame_path)})
+            frames.append({"timestamp": round(actual_time, 6), "path": str(frame_path)})
     if not frames:
         raise MediaError("MEDIA_DECODE_FAILED", "No video frames could be sampled.")
     contact_sheet_path = target_dir / "motion_contact_sheet.jpg"

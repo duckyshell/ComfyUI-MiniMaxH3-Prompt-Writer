@@ -30,6 +30,23 @@ export function isTextOnlyDirectModel(model) {
   return model?.family === "gguf" && model?.capabilities?.images === false;
 }
 
+export function availableVideoMode(model, preferred) {
+  return isGenerationModeAvailable(model, preferred) ? preferred : "T2VA";
+}
+
+// Sequence settles on success, error or cancellation. A slow status poll
+// must not resurrect a model after a newer generation, unload or selection.
+export async function refreshSequenceResidency(studio, getStatus, apply) {
+  const { modelSelectionRevision, writerActivity, promptResidency, ollamaHost } = studio;
+  let status;
+  try { status = await getStatus(ollamaHost); }
+  catch { return; } // A failed status poll is not a failed generation.
+  if (studio.requestBusy || studio.book?.queue?.busy || studio.writerActivity !== writerActivity ||
+      studio.modelSelectionRevision !== modelSelectionRevision || studio.ollamaHost !== ollamaHost ||
+      studio.promptResidency !== promptResidency) return;
+  apply(status);
+}
+
 export function isGenerationModeAvailable(model, mode) {
   return !isTextOnlyDirectModel(model) || mode === "T2VA" || mode === "Music3" || mode === "H3Image";
 }

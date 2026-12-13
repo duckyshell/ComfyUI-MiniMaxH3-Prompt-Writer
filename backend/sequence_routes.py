@@ -189,7 +189,7 @@ def register_sequence_routes(routes, services):
             await run_sequence(body, services, emit)
             await emit({"type": "done"})
         except (ModelError, AssemblyError, MediaError) as error:
-            await emit({"type": "error", "code": error.code, "message": str(error), "details": error.details})
+            await emit({"type": "error", "code": error.code, "message": str(error), "details": getattr(error, "details", None)})
         except (ConnectionError, asyncio.CancelledError):
             raise
         except Exception:

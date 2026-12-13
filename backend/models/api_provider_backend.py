@@ -418,7 +418,7 @@ class ApiProviderBackend:
         ]
         top_provider = entry.get("top_provider")
         if isinstance(top_provider, dict):
-            candidates.extend([top_provider.get("context_length"), top_provider.get("max_completion_tokens")])
+            candidates.append(top_provider.get("context_length"))
         for value in candidates:
             if isinstance(value, int) and value > 0:
                 return value

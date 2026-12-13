@@ -59,6 +59,8 @@ const {
   createStudioState,
   currentSystemPromptOverride,
   isGenerationModeAvailable,
+  refreshSequenceResidency,
+  availableVideoMode,
   isTextOnlyDirectModel,
   loadCustomSystemPrompts,
   loadApiProviderConfig,
@@ -1101,10 +1103,26 @@ test("text-only Direct models support text-to-image, text-to-video and music", (
   assert.equal(isGenerationModeAvailable(textOnly, "H3Image"), true);
   for (const mode of ["I2VA", "FL2VA", "L2VA", "Reference"]) {
     assert.equal(isGenerationModeAvailable(textOnly, mode), false);
+    assert.equal(availableVideoMode(textOnly, mode), "T2VA");
+    assert.equal(availableVideoMode(vision, mode), mode);
   }
   assert.equal(isTextOnlyDirectModel(vision), false);
   assert.equal(isGenerationModeAvailable(vision, "Reference"), true);
   assert.equal(isGenerationModeAvailable({ family: "external", capabilities: { images: false } }, "Reference"), true);
+});
+
+test("Sequence refreshes current model residency and ignores delayed or failed polls", async () => {
+  const state = {writerActivity:0, modelSelectionRevision:1, promptResidency:{}, book:{queue:{busy:false}}};
+  const applied = [];
+  const refresh = () => refreshSequenceResidency(state,async () => ({ready:true}), s => applied.push(s));
+  await refresh();
+  const nextRequest = refresh(); state.writerActivity++; await nextRequest;
+  const nextSelection = refresh(); state.modelSelectionRevision++; await nextSelection;
+  const nextPoll = refresh(); state.promptResidency = {}; await nextPoll;
+  const queued = refresh(); state.book.queue.busy = true; await queued;
+  state.book.queue.busy = false;
+  await refreshSequenceResidency(state,async () => { throw Error("offline"); }, () => assert.fail());
+  assert.deepEqual(applied,[{ready:true}]);
 });
 
 test("H3 Image keeps its draft and omits video settings from generation and refinement", () => {

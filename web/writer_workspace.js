@@ -1,6 +1,7 @@
 import { observeWriterMedia, workspaceRequest } from "./api/h3studio.js";
 import { createBookStorage } from "./book_storage.js";
 import { createBookTabs } from "./book_tabs.js";
+import { availableVideoMode } from "./studio_state.js";
 import { clone, currentWork, freshWork, fromTextDraft, keyFor, mediaRefs, newBook, restoreChoice, spaceFor } from "./writer_book.js";
 
 // The existing editors are projections of one work at a time. Never use a
@@ -168,9 +169,11 @@ export function createWriterWorkspace(host) {
       studio.assets = session.assets;
       studio.mediaFilter = "all";
       studio.modeDrafts = clone(work.drafts);
-      studio.mode = work.mode;
+      // A Direct model may have changed while Image or Music was open.
+      // Keep every stored draft; choose a usable editor for Single on return.
+      studio.mode = space === "video" ? availableVideoMode(studio.selectedModel,work.mode) : work.mode;
       studio.imageTask = currentWork(book,"image").imageTask;
-      studio.lastVideoMode = currentWork(book,"video").mode;
+      studio.lastVideoMode = availableVideoMode(studio.selectedModel,currentWork(book,"video").mode);
       studio.durationSeconds = work.duration;
       studio.aspectRatio = work.ratio;
       studio.aspectControl.update(work.ratio);

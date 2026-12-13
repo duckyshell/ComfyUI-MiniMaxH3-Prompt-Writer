@@ -116,6 +116,21 @@ test("Saved snapshots are immutable and brief-only templates do not keep media",
   assert.equal(matchingEntries(b,"saved","").length,0);
 });
 
+test("opening a Sequence JSON leaves both Single mode drafts in their original tab", async () => {
+  const {draftFile,parseDraft} = await import("../web/draft_files.js");
+  const b = book(), source = currentWork(b);
+  source.mode = "T2VA";
+  source.drafts.T2VA = {brief:"text",prompt:"two",lyrics:""};
+  const before = structuredClone(source);
+  const incoming = draftFile("sequence",{...source.sequence,brief:"sequence"});
+  const imported = fromTextDraft(b,parseDraft(JSON.stringify(incoming)),uid);
+  assert.notEqual(imported.id,source.id);
+  assert.equal(imported.inSequence,true);
+  assert.equal(imported.sequence.brief,"sequence");
+  imported.drafts.Reference.prompt = "edited elsewhere";
+  assert.deepEqual(source,before);
+});
+
 test("Image Edit JSON enters its own tab without borrowing any existing attachment", async () => {
   const {draftFile,parseDraft}=await import("../web/draft_files.js");
   const encoded=draftFile("single",{mode:"H3Image",imageTask:"edit",duration:10,aspectRatio:"9:16",

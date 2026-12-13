@@ -40,6 +40,53 @@ def make_video(path, duration=4, audio=True, variable=False):
 
 
 class MediaEditorTests(unittest.TestCase):
+    def test_reference_samples_respect_the_exclusive_cut_and_report_actual_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "cut.mp4"
+            # The first excluded frame is both a scene cut and a keyframe.
+            with av.open(str(source), "w") as out:
+                stream = out.add_stream("libx264", rate=10)
+                stream.width, stream.height, stream.pix_fmt = 160, 96, "yuv420p"
+                stream.codec_context.gop_size = 10
+                for index in range(40):
+                    image = Image.new("RGB", (160,96), "black" if index < 20 else "white")
+                    for packet in stream.encode(av.VideoFrame.from_image(image)):
+                        out.mux(packet)
+                for packet in stream.encode():
+                    out.mux(packet)
+            for mode in ("2", "auto", "24"):
+                with self.subTest(mode=mode):
+                    frames = media.process_video(source, root, end=2, frame_count_mode=mode)["_frames"]
+                    self.assertEqual(len(frames), 6 if mode == "auto" else int(mode))
+                    for item in frames:
+                        with Image.open(item["path"]) as frame:
+                            self.assertLess(max(frame.getpixel((80,48))), 10)
+                    timestamps = [item["timestamp"] for item in frames]
+                    self.assertEqual((timestamps[0], timestamps[-1]), (0, 1.9))
+                    self.assertEqual(timestamps, sorted(timestamps))
+                    self.assertTrue(all(t in {i/10 for i in range(20)} for t in timestamps))
+
+    def test_reference_endpoints_use_actual_vfr_times_relative_to_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "variable.mp4"
+            make_video(source, audio=False, variable=True)
+            with av.open(str(source)) as video:
+                all_times = [frame.time for frame in video.decode(video=0)]
+            for start, end in [(0, None), (.085, 2.355)]:
+                expected = [round(t-start, 6) for t in all_times if t >= start and (end is None or t < end)]
+                for endpoints in (True, False):
+                    frames = media.process_video(source, root, start=start, end=end,
+                        include_endpoints=endpoints, sample_index=1)["_frames"]
+                    stamps = [item["timestamp"] for item in frames]
+                    self.assertTrue(set(stamps).issubset(expected))
+                    if endpoints:
+                        self.assertEqual((stamps[0], stamps[-1]), (expected[0], expected[-1]))
+                    else:
+                        self.assertGreater(stamps[0], expected[0])
+                        self.assertLess(stamps[-1], expected[-1])
+
     def test_extract_audio_uses_trim_and_preserves_video(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "video"; root.mkdir()

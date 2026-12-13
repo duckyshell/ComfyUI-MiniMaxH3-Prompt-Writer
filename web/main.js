@@ -23,6 +23,8 @@ import {
   clearPromptDraft,
   createStudioState,
   isGenerationModeAvailable,
+  refreshSequenceResidency,
+  availableVideoMode,
   isPersistedDraftMode,
   isTextOnlyDirectModel,
   DEFAULT_OLLAMA_HOST,
@@ -1288,6 +1290,7 @@ async function prepareWriterRequest(job) {
 }
 
 function markActiveWriterRequest(job) {
+  studio.writerActivity = (studio.writerActivity || 0) + 1;
   const model = job?.model || studio.selectedModel;
   studio.activeRequestFamily = model.family;
   studio.activeRequestModelId = model.family === "ollama" ? model.remote_model : model.id;
@@ -1456,6 +1459,7 @@ function showVramRetry(error, retry) {
 async function runLifecycleAction(event) {
   const button = event.currentTarget;
   if (button.disabled) return;
+  studio.writerActivity = (studio.writerActivity || 0) + 1;
   const family = button.dataset.lifecycleFamily;
   const modelId = button.dataset.lifecycleModel || null;
   const stop = button.dataset.lifecycleStop === "true";
@@ -3592,8 +3596,7 @@ function createStudio() {
   });
   root.querySelectorAll("[data-workspace]").forEach((button) => button.addEventListener("click", () => {
     if (studio.book) return studio.book.activate(button.dataset.workspace);
-    const nextMode = button.dataset.workspace === "music" ? "Music3" : button.dataset.workspace === "image" ? "H3Image" : studio.lastVideoMode;
-    if (!isGenerationModeAvailable(studio.selectedModel, nextMode)) return;
+    const nextMode = button.dataset.workspace === "music" ? "Music3" : button.dataset.workspace === "image" ? "H3Image" : availableVideoMode(studio.selectedModel,studio.lastVideoMode);
     if (nextMode === studio.mode) return;
     stashCurrentModeDraft();
     if (!["Music3", "H3Image"].includes(studio.mode)) studio.lastVideoMode = studio.mode;
@@ -4076,6 +4079,10 @@ function createStudio() {
       setGenerationState(busy ? "busy" : "idle", "Generating sequence", "Completed prompts are kept as each chunk finishes");
       root.querySelector(".h3ps-generation-options").inert = busy;
       root.querySelector("[data-settings-view]").inert = busy;
+      if (!busy) void refreshSequenceResidency(studio, getStatus, status => {
+        updatePromptResidency(status);
+        syncLifecycleActions();
+      });
     },
     refresh: () => { syncWorkspace(); renderMedia(studio.mode); },
     clearMedia: () => clearCurrentMedia(),

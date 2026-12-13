@@ -4458,7 +4458,7 @@ function createStudio() {
   syncSystemPromptEditors();
   setMusicSystemPromptProfile(studio.musicSystemPromptProfile);
   studio.book = createWriterWorkspace({
-    studio, icon, escape:escapeHtml, uid:createSessionId, toast:showToast, dismiss:hideToast, fields:currentDraftFields,
+    studio, icon, escape:escapeHtml, uid:createSessionId, toast:showToast, dismiss:hideToast, fields:currentDraftFields, saveTextDraft,
     hasCanvas:HOST_CAPABILITIES.workflowMedia,
     history:createBookHistory, queue:createBookQueue, inference:workInference(), brief:currentBriefTextarea, copy:copyPromptText,
     clearPrompts:clearCurrentPrompts, clearMedia:clearCurrentMedia,

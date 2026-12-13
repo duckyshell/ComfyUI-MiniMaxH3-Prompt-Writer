@@ -82,6 +82,71 @@ test("legacy PR #50 tabs import only compatible text, never expired bindings", (
   assert.ok(memory.getItem("h3ps.promptTabs.v1"));
 });
 
+test("opening another window is read-only, including normalized transient state",async () => {
+  const b = book(), requests = [];
+  b.jobs = [{id:"in-progress"}];
+  const api = createBookStorage({storage:store(),uid,onError:assert.fail,request:async ({action}) => {
+    requests.push(action);
+    return {revision:3,book:structuredClone(b)};
+  }});
+  const loaded = await api.open();
+  loaded.jobs = [];
+  api.opened(loaded);
+  assert.equal(await api.write(loaded,true),true);
+  assert.deepEqual(requests,["read"]);
+});
+
+test("a real conflict preserves this window's latest text, never overwriting another version",async () => {
+  const local = store(), own = store(), remote = book();
+  let writes = 0;
+  const connect = session => createBookStorage({storage:local,session,uid,onError:()=>{},request:async ({action}) => {
+    if (action === "read") return {revision:3,book:structuredClone(remote)};
+    writes++;
+    throw Object.assign(Error("Conflict"),{code:"WORKSPACE_CONFLICT",details:{reason:"revision"}});
+  }});
+  const a = connect(own), b = await a.open();
+  currentWork(b).drafts.Reference.brief = "draft";
+  currentWork(b).media = [{version_key:"old"}];
+  assert.equal(await a.write(b,true),false);
+  currentWork(b).drafts.Reference.brief = "latest";
+  assert.equal(await a.write(b,true),false);
+  assert.equal(writes,1);
+  const reopened = connect(own), other = connect(store());
+  assert.deepEqual(await reopened.open(),remote);
+  assert.deepEqual(await other.open(),remote);
+  assert.equal(other.unsaved(),null);
+  assert.equal(reopened.unsaved().drafts.Reference.brief,"latest");
+  assert.deepEqual(reopened.unsaved().media,[]);
+  reopened.recovered();
+  assert.equal(reopened.unsaved(),null);
+});
+
+test("reload before a conflict response recovers only the editing window's pending text",async () => {
+  const local = store(), own = store(), remote = book();
+  let revision = 1, reject;
+  const connect = session => createBookStorage({storage:local,session,uid,onError:()=>{},request:async ({action}) => {
+    if (action === "read") return {revision,book:structuredClone(remote)};
+    return new Promise((_,fail) => { reject = fail; });
+  }});
+  const a = connect(own), b = await a.open();
+  currentWork(b).drafts.Reference.brief = "mine";
+  currentWork(b).media = [{version_key:"pinned"}];
+  const saving = a.write(b,true);
+  currentWork(b).drafts.Reference.prompt = "latest";
+  a.write(b);
+  revision++;
+  currentWork(remote).drafts.Reference.prompt = "winner";
+  const other = connect(store()), reopened = connect(own);
+  assert.deepEqual(await other.open(),remote);
+  assert.equal(other.unsaved(),null);
+  assert.deepEqual(await reopened.open(),remote);
+  assert.equal(reopened.unsaved().drafts.Reference.brief,"mine");
+  assert.equal(reopened.unsaved().drafts.Reference.prompt,"latest");
+  assert.deepEqual(reopened.unsaved().media,[]);
+  reject(Object.assign(Error("Conflict"),{code:"WORKSPACE_CONFLICT",details:{reason:"revision"}}));
+  assert.equal(await saving,false);
+});
+
 test("failed write leaves the newest text in the browser journal for recovery",async () => {
   const storage=store(), failures=[];
   const request = async ({action}) => {

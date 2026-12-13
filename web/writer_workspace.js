@@ -46,6 +46,16 @@ export function createWriterWorkspace(host) {
   // failure available to Save, even after the tab changes.
   function problem(error) {
     saveProblem = error;
+    if (storage.conflict) {
+      const music = studio.mode === "Music3";
+      const message = storage.conflict.savedLocally
+        ? "This window kept your text. After reloading, choose " + (music ? "Save text." : "Open copy.")
+        : "Copy your text before reloading. This window could not save it.";
+      toast("Newer work saved in another window",message,null,
+        music ? null : {label:"Save text draft", onClick:host.saveTextDraft},
+        {owner:"storage", sticky:true, tone:"error"});
+      return;
+    }
     toast(failedOpen ? "Writer could not open" : "Changes not saved", "Keep this tab open.",
       error.message, {label:"Retry", onClick:retry}, {owner:"storage", sticky:true, tone:"error"});
   }
@@ -68,7 +78,7 @@ export function createWriterWorkspace(host) {
       toast("Please wait", "Finish the current operation before switching work.");
       return false;
     }
-    if (failedOpen || (forSave && saveProblem)) {
+    if (failedOpen || storage.conflict || (forSave && saveProblem)) {
       problem(saveProblem);
       return false;
     }
@@ -165,6 +175,9 @@ export function createWriterWorkspace(host) {
     const area = find(".h3ps-workspace");
     area.inert = true;
     try {
+      // Resolve a pending save before changing which draft owns the editor.
+      // On conflict, keep both Save text draft and reload recovery on that work.
+      if (!opening && !await storage.flush() && storage.conflict) return false;
       const session = await storage.restore(work.media);
       historyView?.close(false);
       tabs.dismiss();
@@ -302,6 +315,28 @@ export function createWriterWorkspace(host) {
     }
   }
 
+  function offerRecovery() {
+    const work = storage.unsaved();
+    if (!work) return;
+    if (work.mode === "Music3") {
+      const {brief,lyrics,prompt} = work.drafts.Music3;
+      toast("Unsaved Music 3 draft","The saved version is unchanged.",null,{label:"Save text",onClick:() => {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([[brief,lyrics,prompt].join("\n\n")],{type:"text/plain"}));
+        link.download = "h3-music-draft.txt";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href),1000);
+        storage.recovered();
+      }},{sticky:true});
+      return;
+    }
+    toast("Unsaved draft from this window","Recover the text in a new tab. Reattach any media.",null,
+      {label:"Open copy",onClick:async () => {
+        const copy = {...work, id:uid(), name:work.name.slice(0,68)+" · recovered"};
+        if (await openWork(copy) && await storage.flush()) storage.recovered();
+      }},{sticky:true});
+  }
+
   async function open() {
     opening = true;
     failedOpen = false;
@@ -328,7 +363,12 @@ export function createWriterWorkspace(host) {
       opening = false;
       area.inert = false;
       draw();
-      if (!failedOpen && book) changed(true);
+      if (!failedOpen && book) {
+        capture();
+        storage.opened(book);
+        changed(true);
+        offerRecovery();
+      }
     }
   }
 

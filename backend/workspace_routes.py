@@ -11,7 +11,7 @@ from aiohttp import web
 from server import PromptServer
 
 from . import media
-from .workspaces import BookError, BookStore, profile_root
+from .workspaces import BookError, BookStore, RevisionConflict, profile_root
 
 
 def register_workspace_routes(routes, host):
@@ -80,3 +80,5 @@ def register_workspace_routes(routes, host):
             return host._error("INVALID_WORKSPACE", "Invalid Writer data. The previous copy was kept.", status=400)
         except OSError:
             return host._error("WORKSPACE_IO", "Could not read or write local media. Check free space and folder permissions.", status=507)
+        except RevisionConflict as error:
+            return host._error("WORKSPACE_CONFLICT", str(error), status=409, details={"reason": "revision"})

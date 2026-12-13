@@ -1,14 +1,46 @@
+import { currentWork } from "./writer_book.js";
+
 // One ordered write stream. Only a short-lived text/revision recovery journal
 // goes in browser storage, never thumbnails, raw media or provider settings.
 const PROFILE = "h3ps.book.profile.v2";
 
-export function createBookStorage({ storage, uid, request, onError, onSaved }) {
+export function createBookStorage({ storage, uid, request, onError, onSaved, session }) {
   let viewScope, sectionKey, section, profile, journal, revision, epoch, pending, inflight, timer, last = "", busy = 0, failed;
+  let fromServer, conflictKey, conflict;
   const call = (action, data = {}) => request({ action, profile, ...data });
 
   function recovery() {
     try { return JSON.parse(storage.getItem(journal)); } catch { return null; }
   }
+
+  // A stale edit belongs to one window. Never replay it over the shared
+  // book. Keep the active tab's text without jobs, media or provider data.
+  function textCopy(book) {
+    const work = currentWork(book);
+    const copy = { ...work, media:[] };
+    if (work.sequence) copy.sequence = { ...work.sequence, first:null, last:null, references:[],
+      chunks:work.sequence.chunks.map(c => ({ ...c, additions:[], exclusions:[] })) };
+    return copy;
+  }
+
+  function readWindow(key) {
+    try { return JSON.parse((session || sessionStorage).getItem(key)); }
+    catch { return null; }
+  }
+
+  function keepWindow(key,value) {
+    try {
+      (session || sessionStorage).setItem(key,JSON.stringify(value));
+      return true;
+    } catch { return false; }
+  }
+
+  function clearWindow(key) {
+    try { (session || sessionStorage).removeItem(key); } catch { /* optional */ }
+  }
+
+  const unsaved = () => readWindow(conflictKey);
+  const recovered = () => clearWindow(conflictKey);
 
   async function open() {
     profile = storage.getItem(PROFILE);
@@ -21,6 +53,7 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
     epoch = result.epoch;
     viewScope = result.scope || profile;
     journal = `${PROFILE}.pending.${viewScope}`;
+    conflictKey = journal + ".conflict";
     // This is a local view preference, not part of an exported draft. Scope
     // it like the recovery journal so a different Comfy user starts fresh.
     sectionKey = `${PROFILE}.history.${viewScope}`;
@@ -36,15 +69,38 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
         !book.groups.image?.tabs?.length || !book.groups.music?.tabs?.length)) {
       throw new Error("Unrecognized Writer book. The original was kept; saving is paused.");
     }
+    // Reload can beat the 409 response. Only recover this window's edit;
+    // another browser tab may already have replaced the shared journal.
+    const own = readWindow(journal);
+    if (own?.token && own.token === result.token) clearWindow(journal);
+    else if (own?.work && !(book === local?.book && own.token === local?.token) &&
+        keepWindow(conflictKey,own.work)) {
+      clearWindow(journal);
+      if (local?.token === own.token) storage.removeItem(journal);
+    }
+    fromServer = book && book === result.book;
+    last = JSON.stringify(result.book);
     return book;
+  }
+
+  // Restoring an editor can normalize defaults and hide stale Undo or job
+  // markers. That is not an edit. A recovered journal must still be committed.
+  function opened(book) {
+    if (fromServer) last = JSON.stringify(book);
+    fromServer = false;
   }
 
   function write(book, immediate = false) {
     if (!journal) return;
+    if (conflict) {
+      conflict.savedLocally = keepWindow(conflictKey,textCopy(book));
+      return false;
+    }
     const json = JSON.stringify(book);
     if (last !== json) {
       last = json;
       pending = { book:JSON.parse(json), token:uid(), revision, parent:inflight?.token || null };
+      keepWindow(journal,{ token:pending.token, work:textCopy(book) });
       try {
         storage.setItem(journal, JSON.stringify(pending));
       } catch {
@@ -58,6 +114,7 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
   }
 
   async function flush() {
+    if (conflict) return false;
     if (inflight) {
       const ok = await inflight.promise;
       return ok && (pending || inflight) ? flush() : ok;
@@ -69,12 +126,22 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
     next.promise = call("write",{ revision, book:next.book, token:next.token })
       .then(result => {
         revision = result.revision;
+        if (readWindow(journal)?.token === next.token) clearWindow(journal);
         if (recovery()?.token === next.token) storage.removeItem(journal);
         failed = false;
         onSaved();
         return true;
       }).catch(error => {
-        pending ||= { book:next.book, token:next.token, revision };
+        if (error.code === "WORKSPACE_CONFLICT" && error.details?.reason === "revision") {
+          conflict = error;
+          const latest = pending || next;
+          conflict.savedLocally = keepWindow(conflictKey,textCopy(latest.book));
+          if (conflict.savedLocally) {
+            clearWindow(journal);
+            if (recovery()?.token === latest.token) storage.removeItem(journal);
+          }
+          pending = null;
+        } else pending ||= { book:next.book, token:next.token, revision };
         failed = true;
         onError(error);
         return false;
@@ -102,7 +169,7 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
     } finally { busy--; }
   }
 
-  return { open, write, flush, pin, mutation, call, get busy() { return busy > 0; },
+  return { open, opened, write, flush, pin, mutation, call, unsaved, recovered, get conflict() { return conflict; }, get busy() { return busy > 0; },
     get viewScope() { return viewScope; },
     get historySection() { return section || "recent"; },
     set historySection(value) {

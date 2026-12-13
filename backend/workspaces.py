@@ -31,6 +31,10 @@ class BookError(ValueError):
     pass
 
 
+class RevisionConflict(BookError):
+    """A different window committed changes to this profile."""
+
+
 def profile_root(request, server, profile):
     """The host, not a path or username in the request body, selects the user."""
     manager = getattr(server, "user_manager", None)
@@ -111,7 +115,7 @@ class BookStore:
             if token and current.get("token") == token:
                 return {"revision": current["revision"]}  # response was lost
             if revision != current["revision"]:
-                raise BookError("A newer copy is open. Your edits are still here. Export text before reloading.")
+                raise RevisionConflict("A newer copy is open. Your edits are still here. Export text before reloading.")
             if not isinstance(book, dict) or book.get("version") != 2:
                 raise BookError("Unexpected Writer book version.")
             before = set(_refs(current["book"]))

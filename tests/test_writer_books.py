@@ -7,7 +7,7 @@ from uuid import uuid4
 from PIL import Image
 
 from backend import media
-from backend.workspaces import BookError, BookStore
+from backend.workspaces import BookError, BookStore, RevisionConflict
 
 
 class BookTests(unittest.TestCase):
@@ -84,7 +84,7 @@ class BookTests(unittest.TestCase):
         first = self.picture()
         self.write([first])
         original = self.book.document.read_bytes()
-        with self.assertRaises(BookError):
+        with self.assertRaises(RevisionConflict):
             self.write([], 0)
         with self.assertRaises(BookError):
             self.write([], 1, connection={"api_key": "do not persist"})

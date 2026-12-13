@@ -14,6 +14,25 @@ from backend.system_prompts import (
 )
 
 
+class SingleClipDurationTests(unittest.TestCase):
+    def test_generate_and_refine_validate_single_clip_only(self):
+        session = "11111111-2222-4333-8444-555555555555"
+        manifest = {"session_id": session, "mode": "T2VA", "assets": [], "valid": True}
+        body = {"mode": "T2VA", "session_id": session, "aspect_ratio": "16:9",
+                "creative_brief": "Wind over the grass", "current_prompt": "Green grass.", "instruction": "At dawn."}
+        with patch("backend.assembly.STORE.manifest", return_value=manifest):
+            for seconds in (1, 15, 16, 20, 0, float("nan"), True):
+                payload = {**body, "duration_seconds": seconds}
+                for operation in (assemble_request, lambda d: assemble_refinement(d, None)):
+                    with self.subTest(seconds=seconds, operation=operation):
+                        if type(seconds) is int and seconds in (1, 15):
+                            self.assertEqual(operation(payload)["input"]["duration_seconds"], seconds)
+                        else:
+                            with self.assertRaises(AssemblyError) as error:
+                                operation(payload)
+                            self.assertEqual(error.exception.code, "INVALID_DURATION")
+
+
 class ImagePromptTests(unittest.TestCase):
     def test_image_generate_and_refine_use_the_current_image_prompt(self):
         body = {"mode": "H3Image", "creative_brief": 'A green sign reading "КАФЕ".'}

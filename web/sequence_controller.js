@@ -54,7 +54,7 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
             changed();
             if (event.attention) {
               stoppedForAttention = true;
-              error(Object.assign(new Error(`Chunk ${state.chunks.indexOf(chunk) + 1} model output needs review${event.repair === "failed" ? " after repair" : ""}. The model output is available to edit.`), { severity: "warning" }));
+              error(Object.assign(new Error(`Chunk ${state.chunks.indexOf(chunk) + 1} model output needs review${event.repair === "failed" ? " after repair" : ""}. The model output is available to edit.`), { severity: "warning", chunkId: chunk.id }));
             }
           }
         });

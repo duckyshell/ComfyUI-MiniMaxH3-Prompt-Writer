@@ -10,6 +10,7 @@ from .system_prompts import SystemPromptError, resolve_system_prompt
 from .text_normalization import normalize_unicode_text
 
 
+MAX_VIDEO_SECONDS = 15
 ASPECT_RATIOS = {"1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"}
 CAPABILITY_BY_TYPE = {"image": "images", "video": "video_frames", "audio": "audio"}
 MUSIC3_MODE = "Music3"
@@ -76,10 +77,15 @@ def _validate_reference_tags(text: str, manifest: dict[str, Any], mode: str, fie
         )
 
 
-def _validated_generation_context(source: dict[str, Any]) -> tuple[float, str, str]:
+def _single_clip_duration(source: dict[str, Any]) -> float:
     duration = source.get("duration_seconds")
-    if not isinstance(duration, (int, float)) or isinstance(duration, bool) or duration <= 0 or duration > 20:
-        raise AssemblyError("INVALID_DURATION", "Duration must be between 1 and 20 seconds.")
+    if type(duration) not in (int, float) or not 1 <= duration <= MAX_VIDEO_SECONDS:
+        raise AssemblyError("INVALID_DURATION", f"Choose a duration between 1 and {MAX_VIDEO_SECONDS} seconds for a single clip.")
+    return duration
+
+
+def _validated_generation_context(source: dict[str, Any]) -> tuple[float, str, str]:
+    duration = _single_clip_duration(source)
     aspect_ratio = _required_text(source, "aspect_ratio", "Aspect ratio")
     if aspect_ratio not in ASPECT_RATIOS:
         raise AssemblyError("INVALID_ASPECT_RATIO", "The selected aspect ratio is not supported.")
@@ -307,9 +313,7 @@ def assemble_request(body: dict[str, Any]) -> dict[str, Any]:
     aspect_ratio = _required_text(body, "aspect_ratio", "Aspect ratio")
     if aspect_ratio not in ASPECT_RATIOS:
         raise AssemblyError("INVALID_ASPECT_RATIO", "The selected aspect ratio is not supported.")
-    duration = body.get("duration_seconds")
-    if not isinstance(duration, (int, float)) or isinstance(duration, bool) or duration <= 0 or duration > 20:
-        raise AssemblyError("INVALID_DURATION", "Duration must be between 1 and 20 seconds.")
+    duration = _single_clip_duration(body)
     try:
         session_id = parse_session_id(body.get("session_id"))
     except ValueError as error:

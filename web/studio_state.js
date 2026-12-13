@@ -366,6 +366,7 @@ export function restoredModelAfterDiscovery(state) {
 }
 
 function sharedInferencePayload(state) {
+  const mode = state.mode;
   const directRuntime = state.selectedModel?.family === "gguf";
   const customOllamaContext = state.selectedModel?.family === "ollama" && state.ollamaContextTokens != null;
   const thinking = state.selectedModel?.family === "external" ? false : state.thinking;
@@ -375,7 +376,7 @@ function sharedInferencePayload(state) {
     : generationBudgetMode === "auto" ? null : Number(generationBudgetMode);
   return {
     session_id: state.sessionId,
-    mode: state.mode,
+    mode,
     ...(state.mode === "H3Image" ? {
       image_task: state.imageTask || "describe",
       image_asset_ids: state.assets.filter(asset => asset.mode === "H3Image").map(asset => asset.id),
@@ -398,7 +399,7 @@ function sharedInferencePayload(state) {
     } : {}),
     ...(["gguf", "ollama"].includes(state.selectedModel?.family) ? { generation_budget: generationBudget } : {}),
     ...(directRuntime && thinking ? { reasoning_effort: state.reasoningEffort || "auto" } : {}),
-    system_prompt_override: currentSystemPromptOverride(state),
+    system_prompt_override: currentSystemPromptOverride(state, mode),
     unload_after: !state.keepModelLoaded,
   };
 }

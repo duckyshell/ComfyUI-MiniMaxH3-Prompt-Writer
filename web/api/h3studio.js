@@ -99,3 +99,15 @@ export const reorderMedia = (sessionId, mode, assetIds) => mutate(sessionId, () 
 export const getMediaManifest = (sessionId, mode) => request(
   `/media/manifest?session_id=${encodeURIComponent(sessionId)}&mode=${encodeURIComponent(mode)}`,
 );
+
+// Re-opening Writer or an editor immediately after Close must wait for the
+// previous session's discard. Cancellation must never queue behind generation.
+let mediaQueue = Promise.resolve();
+// Session cleanup also owns the server’s media lock. Rendering the cards and
+// saving a graph need not wait for it; starting a generation must.
+export const mediaSettled = () => mediaQueue;
+export function writerMediaJob(run) {
+  const request = mediaQueue.then(run);
+  mediaQueue = request.catch(() => {});
+  return request;
+}

@@ -35,11 +35,19 @@ body.h3ps-modal-open { overflow: hidden; }
   width: calc(var(--h3ps-icon-size) * var(--h3ps-interface-scale));
   height: calc(var(--h3ps-icon-size) * var(--h3ps-interface-scale));
 }
-.h3ps-root ::selection { background: var(--h3ps-accent-soft); color: var(--h3ps-text-editor); }
-.h3ps-root :is(button, textarea, input, select):focus-visible {
-  outline: 1.5px solid rgba(232, 97, 60, .72);
+.h3ps-root ::selection { background: var(--h3ps-text-selection); color: var(--h3ps-text-editor); }
+.h3ps-root :is(button, textarea, input, select, summary, a[href], [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--h3ps-focus-ring);
   outline-offset: 2px;
   box-shadow: none;
+}
+.h3ps-root :is(input, textarea)::placeholder { color: var(--h3ps-dim); opacity: 1; }
+.h3ps-root :is(button, a, summary) {
+  transition: color var(--h3ps-motion-fast), background-color var(--h3ps-motion-fast), border-color var(--h3ps-motion-fast);
+}
+.h3ps-root :is(.h3ps-primary-button, .h3ps-secondary-button, .h3ps-text-button, .h3ps-icon-button):disabled {
+  opacity: .48;
+  cursor: not-allowed;
 }
 .h3ps-root .h3ps-modal:focus,
 .h3ps-root .h3ps-modal:focus-visible { outline: none !important; }

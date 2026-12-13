@@ -1,8 +1,11 @@
 import { clone, fromSnapshot, matchingEntries, snapshot } from "./writer_book.js";
-import { frameLabel, glyph, workContents } from "./book_ui.js";
+import { audioWave, frameLabel, glyph, previewAsset, workContents } from "./book_ui.js";
 import { promptHighlightMarkup } from "./prompt_highlights.js";
 
-const stamp = new Intl.DateTimeFormat(undefined,{ day:"numeric",month:"short",hour:"2-digit",minute:"2-digit" });
+// Explicit European notation, using the browser's local time zone even on en-US hosts.
+const calendar = new Intl.DateTimeFormat("de-DE",{day:"2-digit",month:"2-digit",year:"numeric"});
+const timeOfDay = new Intl.DateTimeFormat("de-DE",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+const stamp = time => calendar.format(time)+" · "+timeOfDay.format(time);
 const modeName = frameLabel;
 const details = entry => [modeName(entry),entry.type === "brief" ? "Brief"
   : entry.type === "refine" ? "Refine" : entry.type === "generate" ? "Generate" : "Work",
@@ -27,9 +30,27 @@ export function createBookHistory(ctx) {
   const local = sel => view.querySelector(sel);
   const clock = glyph("clock"), bookmark = glyph("bookmark"), search = glyph("search");
   const button = (action,label,more = "") => `<button type="button" data-history="${action}" ${more}>${label}</button>`;
-  const thumb = a => `<span class="h3ps-book-preview">
-    <img alt="" aria-hidden="true" loading="lazy" data-book-thumb="${esc(a.version_key)}">
-    <img alt="" loading="lazy" data-book-thumb="${esc(a.version_key)}"></span>`;
+  const copyLabel = text => icon("copy",15) + `<span class="h3ps-copy-text"><span>${text}</span><span data-copy-feedback role="status"></span></span>`;
+  function thumb(asset) {
+    if (asset.type === "audio") {
+      return `<span class="h3ps-book-preview is-audio" role="img" aria-label="Audio">${audioWave()}</span>`;
+    }
+    const kind = asset.type === "video" ? "video" : "image";
+    const fallback = `<span class="h3ps-book-placeholder" role="img" aria-label="${kind === "video" ? "Video" : "Image"} preview unavailable">${icon(kind,22)}</span>`;
+    const key = asset.version_key && esc(asset.version_key);
+    return `<span class="h3ps-book-preview">${fallback}${key ?
+      `<img alt="" aria-hidden="true" loading="lazy" data-book-thumb="${key}">
+       <img alt="" loading="lazy" data-book-thumb="${key}">` : ""}</span>`;
+  }
+  // Keep the correct media glyph when the preview is missing or undecodable.
+  view.addEventListener("load",e => {
+    if (e.target.matches("img[data-book-thumb]:not([aria-hidden])")) {
+      e.target.parentNode.classList.add("has-preview");
+    }
+  },true);
+  view.addEventListener("error",e => {
+    if (e.target.matches("img[data-book-thumb]")) e.target.hidden = true;
+  },true);
   const title = () => ctx.book.space === "image" ? "H3 Image" : "H3 Video";
   const list = () => matchingEntries(ctx.book,section,query);
   let section = "recent", selected, form, confirm, opener, y, listY = 0, query = "", stampKey;
@@ -69,24 +90,16 @@ export function createBookHistory(ctx) {
     panel.classList.toggle("is-browsing",!view.hidden);
     root.classList.toggle("is-history-open",!view.hidden);
   };
-  toggle.onclick = () => view.hidden ? open("recent",toggle) : close();
+  toggle.onclick = () => view.hidden ? open(storage.historySection,toggle) : close();
   save.onclick = showForm;
   header();
-  for (const sel of ["[data-video-brief]","[data-image-brief]"]) {
-    const b = document.createElement("button");
-    b.className = "h3ps-brief-bookmark";
-    b.type = "button";
-    b.title = "Browse saved work and reuse a brief";
-    b.innerHTML = bookmark+" Saved briefs";
-    b.setAttribute("aria-label","Saved briefs and work");
-    q(sel).parentElement.querySelector("strong").append(b);
-    b.onclick = e => { e.preventDefault(); open("saved",b); };
-  }
+  const searches = new Map();
   function open(which,from,showList = true) {
     if (!ctx.visible()) return;
     if (view.hidden) y = output.scrollTop;
     opener = from;
-    section = which;
+    section = which === "saved" ? "saved" : "recent";
+    searches.clear();
     query = "";
     listY = 0;
     selected = form = confirm = null;
@@ -94,10 +107,10 @@ export function createBookHistory(ctx) {
     header();
     if (showList) render();
     if (narrow()) panel.scrollIntoView({block:"start"});
-    if (showList) local("[data-history-search]").focus({preventScroll:true});
   }
   function close(focus = true) {
     if (view.hidden) return;
+    cancelRow();
     view.hidden = true;
     view.replaceChildren();
     selected = form = confirm = null;
@@ -124,21 +137,79 @@ export function createBookHistory(ctx) {
     if (focus) b.focus();
     return true;
   }
+  // Keep keyboard focus on Cancel. Delete is a separate button revealed
+  // under the original pointer position; only a second click activates it.
+  let pendingRow = null;
+  function cancelRow(focus = false) {
+    if (!pendingRow) return false;
+    const {trigger, label} = pendingRow;
+    pendingRow = null;
+    trigger.nextElementSibling.hidden = true;
+    trigger.setAttribute("aria-expanded","false");
+    trigger.setAttribute("aria-label",label);
+    trigger.title = "Delete";
+    trigger.innerHTML = glyph("trash",16);
+    if (focus) trigger.focus({preventScroll:true});
+    return true;
+  }
+  function armRow(trigger) {
+    if (pendingRow?.trigger === trigger) return cancelRow(true);
+    cancelRow();
+    const row = trigger.closest(".h3ps-history-item").querySelector("[data-history-entry]");
+    const item = list().find(e => e.id === row.dataset.historyEntry);
+    if (!item) return;
+    pendingRow = {trigger, item, section, label:trigger.getAttribute("aria-label")};
+    trigger.title = "Cancel";
+    trigger.setAttribute("aria-label","Cancel deletion");
+    trigger.setAttribute("aria-expanded","true");
+    trigger.innerHTML = '<span aria-hidden="true">×</span>';
+    trigger.nextElementSibling.hidden = false;
+    trigger.focus({preventScroll:true});
+  }
+  function eraseRow(button) {
+    if (!pendingRow || button !== pendingRow.trigger.nextElementSibling ||
+        pendingRow.section !== section || !ready()) return;
+    const {item} = pendingRow;
+    const index = list().findIndex(e => e.id === item.id);
+    const target = ctx.book[section].indexOf(item);
+    if (target < 0 || index < 0 || item.space !== ctx.book.space) return cancelRow(true);
+    // Drop exactly this record. Shared media still belongs to the book;
+    // only the existing storage collector may release unreferenced copies.
+    ctx.book[section].splice(target,1);
+    const region = local(".h3ps-history-list"), top = region.scrollTop;
+    rows();
+    region.scrollTop = top;
+    const remaining = region.querySelectorAll("[data-history-entry]");
+    (remaining[Math.min(index,remaining.length-1)] || region).focus({preventScroll:true});
+    changed(true);
+  }
+  view.addEventListener("focusout",e => {
+    const group = pendingRow?.trigger.parentElement;
+    if (group?.contains(e.target) && !group.contains(e.relatedTarget)) cancelRow();
+  });
   function row(e) {
-    const image = e.media.find(a => a.type !== "audio" && a.version_key);
+    const image = previewAsset(e.media);
     const description = e.brief || e.prompt || e.media.map(a => a.filename).join(", ");
     const meta = details(e);
     const time = new Date(e.time);
-    return `<button type="button" class="h3ps-history-row" data-history-entry="${esc(e.id)}">
+    return `<div class="h3ps-history-item">
+    <button type="button" class="h3ps-history-row" data-history-entry="${esc(e.id)}">
       ${image ? thumb(image) : ""}
       <span><span class="h3ps-history-row-top"><strong>${esc(e.name)}</strong>
-        <time title="${esc(stamp.format(time))}">${time.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"})}</time></span>
+        <time datetime="${time.toISOString()}" title="${stamp(time)}">${timeOfDay.format(time)}</time></span>
         ${description ? `<span class="h3ps-history-blurb">${esc(description.slice(0,320))}</span>` : ""}
         <small>${e.type === "brief" ? glyph("bookmark",13) : ""}${esc(meta)}</small>
-      </span>${icon("chevron",14)}
-    </button>`;
+      </span>
+    </button>
+    <div class="h3ps-inline-delete" role="group" aria-label="Delete ${esc(e.name)}">
+      ${button("arm",glyph("trash",16),'aria-expanded="false" title="Delete" aria-label="Delete '+esc(e.name)+'"')}
+      ${button("erase","Delete",'hidden aria-label="Confirm deletion of '+esc(e.name)+'"')}
+    </div></div>`;
   }
   function rows() {
+    cancelRow();
+    // A settings or storage sync must not replace the list under keyboard focus.
+    stampKey = ctx.book[section][0]?.id || "-";
     const entries = list();
     const target = local(".h3ps-history-list");
     const now = new Date(), today = now.toDateString();
@@ -147,7 +218,7 @@ export function createBookHistory(ctx) {
     const groups = entries.map(e => {
       const dt = new Date(e.time), d = dt.toDateString();
       const label = d === today ? "Today" : d === now.toDateString() ? "Yesterday" :
-        dt.toLocaleDateString(undefined,{month:"long",day:"numeric",year:"numeric"});
+        calendar.format(dt);
       const out = (d !== lastDate ? `<h4>${label}</h4>` : "") + row(e);
       lastDate = d;
       return out;
@@ -162,11 +233,12 @@ export function createBookHistory(ctx) {
   }
   function render() {
     if (view.hidden) return;
+    cancelRow();
     header();
     if (form) return drawForm();
     if (selected) {
       const e = selected;
-      const meta = [details(e), e.space === "video" && e.duration ? e.duration+"s · "+e.ratio : null, e.model,stamp.format(e.time)].filter(Boolean);
+      const meta = [details(e), e.space === "video" && e.duration ? e.duration+"s · "+e.ratio : null, e.model,stamp(e.time)].filter(Boolean);
       view.innerHTML = `<div class="h3ps-history-bar">
         ${button("back",glyph("back")+" "+(section === "saved" ? "Saved" : "Recent"))}<i></i>
         ${button("remove",glyph("trash"),'aria-label="Delete entry" title="Delete entry"')}</div>
@@ -174,7 +246,7 @@ export function createBookHistory(ctx) {
         <article class="h3ps-history-detail">
           <h3>${esc(e.name)}</h3><small>${esc(meta.join(" · "))}</small>
           ${e.media.length ? `<div class="h3ps-history-media">${e.media.map(a =>
-            `<figure title="${esc(a.filename)}">${a.type === "audio" ? icon("audio",22) : thumb(a)}
+            `<figure title="${esc(a.filename)}">${thumb(a)}
             <figcaption>${esc(a.reference || a.filename)}</figcaption></figure>`).join("")}</div>` : ""}
           ${e.brief ? `<h4>Creative brief</h4><p>${esc(e.brief)}</p>` : ""}
           ${e.instruction ? `<h4>Refinement</h4><p>${esc(e.instruction)}</p>` : ""}
@@ -182,8 +254,8 @@ export function createBookHistory(ctx) {
         </article>
         <div class="h3ps-history-footer">
           ${e.brief ? button("use",glyph("edit")+" Use brief") : ""}<i></i>
-          ${e.prompt ? button("copy",icon("copy",15)+" Copy prompt") :
-            e.brief ? button("copyBrief",icon("copy",15)+" Copy brief") : ""}
+          ${e.prompt ? button("copy",copyLabel("Copy prompt")) :
+            e.brief ? button("copyBrief",copyLabel("Copy brief")) : ""}
           ${button("open",glyph("open")+" Open in new tab")}
         </div>`;
       thumbnails();
@@ -191,12 +263,11 @@ export function createBookHistory(ctx) {
       view.innerHTML = `<div class="h3ps-history-bar">
         <div class="h3ps-history-sections">${["recent","saved"].map(s=>button(s,
           s === "recent" ? clock+" Recent" : bookmark+" Saved",`aria-pressed="${s === section}"`)).join("")}</div><i></i>
-        <div class="h3ps-history-tools">
-          ${menu()}</div></div>
+        <div class="h3ps-history-tools">${menu()}</div></div>
         <div data-history-extra></div>
         <label class="h3ps-history-query">${search}<input type="search" data-history-search
           aria-label="Search ${section}" placeholder="Search ${section === "saved" ? "saved work and briefs" : "recent prompts"}"></label>
-        <div class="h3ps-history-list"></div>`;
+        <div class="h3ps-history-list" tabindex="0" role="region" aria-label="${section === "saved" ? "Saved work" : "Recent prompts"}"></div>`;
       const input = local("[data-history-search]");
       input.value = query;
       input.oninput = () => { query = input.value; listY = 0; rows(); };
@@ -206,30 +277,33 @@ export function createBookHistory(ctx) {
   }
 
   function showForm() {
-    if (!view.hidden || !ready()) return;
-    const entry = snapshot(capture(),{uid});
+    if (!view.hidden || save.disabled) return;
+    const entry = ready(true) && snapshot(capture(),{uid});
+    if (!entry) return;
     open("saved",save,false);
-    form = { entry,briefOnly:false };
+    form = { entry, checked:false };
     render();
   }
 
   function drawForm() {
-    const { entry, briefOnly } = form;
+    const { entry, checked } = form;
     const hasBrief = !!entry.brief.trim();
     view.innerHTML = `<div class="h3ps-save-wrap">
       <form class="h3ps-history-name">
         <h3>${bookmark} Save a copy</h3>
         <label>Name<input maxlength="80" aria-label="Name" required autocomplete="off"></label>
         <div>
-          <label class="h3ps-save-brief"><input type="checkbox" name="brief-only"
-            ${hasBrief ? "" : "disabled"} ${briefOnly ? "checked" : ""}>Brief only</label>
+          <label class="h3ps-save-brief">
+            <input type="checkbox" name="brief-only"
+              ${hasBrief ? "" : "disabled"} ${checked ? "checked" : ""}>
+            Brief only</label>
           <small class="h3ps-save-contents" aria-live="polite"></small>
         </div>
         <div class="h3ps-save-foot"><small>Find it in History → Saved.</small>
           ${button("dismiss","Cancel")}<button type="submit">Save</button></div>
       </form></div>`;
     const element = local("form"), input = element.querySelector("[aria-label=Name]");
-    const check = element.querySelector("[name=brief-only]");
+    const check = element.querySelector("[type=checkbox]");
     const contents = element.querySelector(".h3ps-save-contents");
     let suggestion;
     const refresh = () => {
@@ -244,18 +318,21 @@ export function createBookHistory(ctx) {
     input.focus({preventScroll:true}); input.select();
     element.onsubmit = async ev => {
       ev.preventDefault();
-      if (!input.value.trim() || !form || !ready()) return;
-      const updated = snapshot(capture(),{uid});
+      if (!form || form.entry !== entry) return;
+      if (!input.value.trim()) { input.focus(); return; }
+      const updated = ready(true) && snapshot(capture(),{uid});
+      if (!updated) return;
       if (updated.brief !== entry.brief || updated.prompt !== entry.prompt || updated.mode !== entry.mode ||
         updated.imageTask !== entry.imageTask || updated.duration !== entry.duration || updated.ratio !== entry.ratio ||
         JSON.stringify(updated.media) !== JSON.stringify(entry.media)) {
         const name = input.value;
-        form = { entry:updated, briefOnly:check.checked && !!updated.brief.trim() };
+        form = { entry:updated, checked:check.checked && !!updated.brief.trim() };
         drawForm();
         local("[aria-label=Name]").value = name;
         toast("Work changed","Check the updated selection, then save.");
         return;
       }
+      if (check.checked && !hasBrief) return;
       const item = check.checked ? { id:entry.id, space:entry.space, mode:entry.mode,
         imageTask:entry.imageTask, type:"brief", brief:entry.brief, media:[], prompt:"" } : entry;
       item.time = Date.now();
@@ -275,6 +352,7 @@ export function createBookHistory(ctx) {
     local('[data-history="dismiss"]').focus();
   }
   const actions = {
+    arm:armRow, erase:eraseRow,
     menu(b) {
       if (dismissMenu()) return;
       const el = local(".h3ps-work-menu");
@@ -304,8 +382,8 @@ export function createBookHistory(ctx) {
       render();
       Array.from(view.querySelectorAll("[data-history-entry]")).find(el=>el.dataset.historyEntry === id)?.focus({preventScroll:true});
     },
-    copy:() => copy(selected.prompt),
-    copyBrief:() => copy(selected.brief),
+    copy:b => copy(selected.prompt,"prompt",b),
+    copyBrief:b => copy(selected.brief,"brief",b),
     open:() => ctx.openWork(fromSnapshot(ctx.book,selected,uid)),
     use() {
       if (!ready()) return;
@@ -317,6 +395,7 @@ export function createBookHistory(ctx) {
     },
   };
   root.addEventListener("pointerdown",e => {
+    if (pendingRow && !pendingRow.trigger.parentElement.contains(e.target)) cancelRow();
     if (!view.hidden && !e.target.closest(".h3ps-history-tools")) dismissMenu();
   });
   view.onclick = e => {
@@ -332,8 +411,18 @@ export function createBookHistory(ctx) {
       local('[data-history="back"]')?.focus({preventScroll:true}); return;
     }
     if (["recent","saved"].includes(action)) {
-      section = action; query = ""; listY = 0; form = confirm = null;
-      render(); return;
+      // Only a deliberate change in this control updates the next entry
+      // point. Save a copy and programmatic links must not steal it.
+      if (e.isTrusted) storage.historySection = action;
+      if (action === section) return;
+      searches.set(section,{query, y:local(".h3ps-history-list").scrollTop});
+      section = action;
+      query = searches.get(section)?.query || "";
+      listY = searches.get(section)?.y || 0;
+      form = confirm = null;
+      render();
+      if (!e.detail && e.isTrusted) local(`[data-history="${action}"]`)?.focus({preventScroll:true});
+      return;
     }
     actions[action]?.(b);
   };
@@ -349,6 +438,8 @@ export function createBookHistory(ctx) {
       if (clean && (!ready() || !await changed(true))) return;
       const result = await storage.call("storage",{clean});
       meter.querySelector("b").textContent = size(result.bytes);
+      const summary = q("[data-settings-bytes]");
+      if (summary) summary.textContent = result.node_bytes === null ? "" : size(result.bytes + (result.node_bytes || 0));
       if (clean) toast("Storage cleaned",size(result.freed)+" freed. Your work is unchanged.");
     } catch (error) { toast("Local storage",error.message); }
   }
@@ -358,11 +449,22 @@ export function createBookHistory(ctx) {
     b.dataset.armed = "1"; b.textContent = "Confirm cleanup";
     setTimeout(() => { delete b.dataset.armed; b.textContent = "Clean unused"; },5000);
   };
+  function canReveal(entry) {
+    return ctx.visible() && ctx.book.space === entry.space && !form && !confirm
+      && !root.classList.contains("is-settings-open") && ctx.book.recent.some(item => item.id === entry.id);
+  }
   return {
-    close, measure, open,
+    close, measure, open, canReveal,
+    reveal(entry) {
+      if (!canReveal(entry)) return;
+      open("recent",toggle,false);
+      selected = ctx.book.recent.find(item => item.id === entry.id);
+      render();
+      local('[data-history="back"]')?.focus({preventScroll:true});
+    },
     escape() {
       if (view.hidden || root.classList.contains("is-settings-open")) return false;
-      if (dismissMenu(true)) return true;
+      if (cancelRow(true) || dismissMenu(true)) return true;
       if (form || confirm) actions.dismiss();
       else if (selected) actions.back();
       else close();
@@ -374,8 +476,7 @@ export function createBookHistory(ctx) {
       if (!shown) close(false);
       if (view.hidden) return;
       const token = ctx.book[section][0]?.id || "-";
-      if (stampKey !== token && !selected && !form && !confirm) rows();
-      stampKey = token;
+      if (stampKey !== token && !selected && !form && !confirm && !pendingRow) rows();
     },
   };
 }

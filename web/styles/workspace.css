@@ -1,11 +1,6 @@
 /* Tabs live beside the host's label. Keep controls within its original height;
    slot widths come from the available toolbar space, never from text length. */
 .h3ps-root {
-  --h3-book-ink: color-mix(in srgb,var(--h3ps-text) 73%,var(--h3ps-surface));
-  --h3-book-quiet: color-mix(in srgb,var(--h3ps-text) 66%,var(--h3ps-surface));
-  --h3-book-line: color-mix(in srgb,var(--h3ps-text) 14%,var(--h3ps-surface));
-  --h3-book-tint: color-mix(in srgb,var(--h3ps-accent) 9%,var(--h3ps-surface));
-  --h3-book-accent: color-mix(in srgb,var(--h3ps-accent) 72%,var(--h3ps-text));
   --h3-book-font: var(--h3ps-font-control-lg);
   --h3-book-small: var(--h3ps-font-body);
   --h3-book-pad: var(--h3ps-panel-padding);
@@ -15,7 +10,7 @@
 }
 .h3ps-tabline {
   flex:1 1 0; gap:5px; min-height:0;
-  color:var(--h3-book-ink); letter-spacing:0; text-transform:none;
+  color:var(--h3ps-text-secondary); letter-spacing:0; text-transform:none;
 }
 .h3ps-works { gap:3px; flex:0 1 auto; overflow:clip; }
 .h3ps-work-tab {
@@ -29,7 +24,7 @@
 .h3ps-work-tab.is-current { background:var(--h3ps-control-selected); color:var(--h3ps-text); }
 .h3ps-work-tab:hover { border-color:var(--h3ps-border-strong); }
 .h3ps-work-tab:not(.is-current):hover { background:var(--h3ps-surface-2); color:var(--h3ps-text-hover); }
-.h3ps-tabline button, .h3ps-work-menu button, .h3ps-book-warning {
+.h3ps-tabline button, .h3ps-work-menu button {
   justify-content:center; gap:6px; color:inherit;
   font-size:var(--h3ps-font-body-sm); font-weight:550; line-height:1.3;
   white-space:nowrap; padding:0 5px; border:0; border-radius:5px; cursor:pointer;
@@ -46,10 +41,10 @@
 }
 .h3ps-works [data-work-select] > svg { color:var(--h3ps-muted); padding:2px; }
 .h3ps-works [aria-selected=true] { font-weight:650; color:var(--h3ps-text); }
-.h3ps-works [aria-selected=false] { font-weight:520; color:var(--h3-book-ink); }
+.h3ps-works [aria-selected=false] { font-weight:520; color:var(--h3ps-text-secondary); }
 .h3ps-works [data-work-select] span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 .h3ps-works button:not([data-work-select]) {
-  flex:none; padding:0; width:calc(21px * var(--h3ps-interface-scale-soft)); color:var(--h3-book-ink);
+  flex:none; padding:0; width:calc(21px * var(--h3ps-interface-scale-soft)); color:var(--h3ps-text-secondary);
 }
 .h3ps-work-tab [data-work-close] { opacity:0; }
 .h3ps-work-tab:is(:hover,:has(:focus-visible)) [data-work-close] { opacity:1; }
@@ -64,74 +59,73 @@
   flex:none; padding-inline:6px; min-height:calc(27px * var(--h3ps-interface-scale-soft)); gap:5px;
   border:1px solid transparent;
 }
-.h3ps-tabline .h3ps-work-index { margin-left:auto; position:relative; }
+.h3ps-tab-navigation { display:flex; flex:none; margin-left:auto; align-items:center; }
+.h3ps-tab-navigation > button:not(.h3ps-work-index) {
+  width:calc(25px * var(--h3ps-interface-scale-soft)); padding:0; flex:none;
+  min-height:calc(27px * var(--h3ps-interface-scale-soft));
+}
+.h3ps-tab-navigation [data-work-prev] svg { transform:rotate(180deg); }
+.h3ps-tab-navigation > button:disabled { opacity:.35; cursor:default; }
+.h3ps-tabline .h3ps-work-index { position:relative; padding-inline:4px; gap:4px; }
 .h3ps-work-index.has-work::after {
   content:""; position:absolute; border-radius:50%; top:-1px; right:-1px;
   width:7px; height:7px; background:var(--h3ps-accent);
 }
-.h3ps-tabline button:not([data-work-select]):is(:hover,[aria-expanded=true]), .h3ps-work-menu button:not(:disabled):hover {
+.h3ps-tabline button:not([data-work-select],:disabled):is(:hover,[aria-expanded=true]), .h3ps-work-menu button:not(:disabled):hover {
   color:var(--h3ps-text); background:var(--h3ps-menu-hover);
 }
 .h3ps-tabline :is(.h3ps-work-add,.h3ps-work-index):hover { border-color:var(--h3ps-border); }
 .h3ps-work-menu {
   z-index:90; position:absolute; width:min(calc(205px * var(--h3ps-interface-scale-soft)),92%);
   max-height:calc(100% - 12px); overflow:auto; overscroll-behavior:contain;
-  padding:6px; border:1px solid var(--h3-book-line); border-radius:12px;
-  background:var(--h3ps-popover); color:var(--h3ps-text); box-shadow:0 14px 40px #0003,0 3px 8px #0001;
+  padding:6px; border:1px solid var(--h3ps-border-raised); border-radius:var(--h3ps-radius-md);
+  background:var(--h3ps-popover); color:var(--h3ps-text); box-shadow:var(--h3ps-panel-shadow);
 }
 .h3ps-work-menu button {
   width:100%; justify-content:flex-start; text-align:left; white-space:normal;
   overflow-wrap:anywhere; gap:11px; padding:8px 11px; min-height:calc(34px * var(--h3ps-interface-scale-soft));
 }
 .h3ps-work-menu :is(small,strong), .h3ps-all-tabs > small {
-  display:block; font-size:var(--h3-book-small); color:var(--h3-book-quiet);
+  display:block; font-size:var(--h3-book-small); color:var(--h3ps-muted);
   margin:7px 11px 5px; font-weight:530; overflow-wrap:anywhere;
 }
-.h3ps-work-menu button svg { color:var(--h3-book-ink); }
+.h3ps-work-menu button svg { color:var(--h3ps-text-secondary); }
 .h3ps-work-menu button[data-work-action="all"] { color:var(--h3ps-danger-text); }
-.h3ps-work-menu hr { margin:5px; border:0; border-top:1px solid var(--h3-book-line); }
+.h3ps-work-menu button[data-work-action="all"]:not(:disabled):hover { color:var(--h3ps-danger-hover); background:var(--h3ps-danger-surface); }
+.h3ps-work-menu hr { margin:5px; border:0; border-top:1px solid var(--h3ps-divider); }
 .h3ps-work-menu button:disabled { opacity:.55; cursor:default; }
 .h3ps-work-menu.is-index {
-  background:var(--h3ps-surface);
-  border-color:color-mix(in srgb,var(--h3ps-text) 18%,var(--h3ps-surface));
   display:flex; flex-direction:column; width:min(calc(320px * var(--h3ps-interface-scale-soft)),94%); overflow:hidden;
 }
 .h3ps-tab-search {
   display:flex; align-items:center; flex:none; gap:10px; padding:8px 10px 12px;
-  border-bottom:1px solid var(--h3-book-line); margin-bottom:5px;
+  border-bottom:1px solid var(--h3ps-divider); margin-bottom:5px;
 }
 .h3ps-tab-search input {
   flex:1; min-width:0; color:var(--h3ps-text);
   border:0; background:none; padding:2px; font-size:var(--h3-book-font);
 }
 .h3ps-root .h3ps-tab-search input:focus-visible { outline:none; }
-.h3ps-tab-search:focus-within { border-color:var(--h3-book-accent); }
+.h3ps-tab-search:focus-within { border-color:var(--h3ps-border-focus); }
 .h3ps-all-tabs { max-height:min(65vh,590px); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
 .h3ps-all-tabs :is(img,button > svg:first-child) { width:32px; height:32px; object-fit:cover; border-radius:6px; }
-.h3ps-all-tabs button > svg:first-child { padding:7px; color:var(--h3-book-ink); background:var(--h3ps-control); }
+.h3ps-all-tabs button > svg:first-child { padding:7px; color:var(--h3ps-text-secondary); background:var(--h3ps-control); }
 .h3ps-all-tabs span { display:block; flex:1; min-width:0; overflow-wrap:anywhere; }
-.h3ps-all-tabs button[aria-current=true] { background:var(--h3-book-tint); }
-.h3ps-all-tabs button[aria-current=true] svg:last-child { color:var(--h3-book-accent); }
+.h3ps-all-tabs button[aria-current=true] { background:var(--h3ps-control-selected); }
+.h3ps-all-tabs button[aria-current=true] svg:last-child { color:var(--h3ps-text); }
 .h3ps-all-tabs span small { font-weight:420; margin:2px 0 0; }
-.h3ps-root .h3ps-book-warning {
-  display:flex; align-items:center; margin-bottom:12px; padding:6px 12px; white-space:normal;
-  color:var(--h3ps-danger-text); border:1px solid currentColor; background:var(--h3ps-control);
-}
 .h3ps-book-missing { color:var(--h3ps-danger-text); font-size:var(--h3-book-small); display:grid; height:100%; align-content:center; text-align:center; }
 .h3ps-work-tab i {
   display:inline-flex; justify-content:center; align-items:center; font-style:normal; flex:none;
   font-weight:650; font-size:var(--h3-book-small); font-variant-numeric:tabular-nums;
 }
 .h3ps-work-error { color:var(--h3ps-danger-text); }
-.h3ps-work-done { color:var(--h3ps-green); }
-.h3ps-work-waiting { border-radius:5px; padding:1px 4px; background:var(--h3-book-tint); color:var(--h3-book-accent); }
-.h3ps-work-running {
-  width:14px; height:14px; color:transparent;
-  border-radius:50%; border:2px solid var(--h3-book-accent); border-left-color:transparent;
-  animation:h3ps-spin-job .95s linear infinite;
+.h3ps-work-tab .h3ps-work-done { color:var(--h3ps-muted); font-weight:500; }
+.h3ps-work-tab.is-current .h3ps-work-done { display:none; }
+@container prompt-slot (width < 135px) {
+  .h3ps-work-tab .h3ps-work-done { display:none; }
 }
-@keyframes h3ps-spin-job { to { transform:rotate(360deg); } }
-@media (prefers-reduced-motion:reduce) { .h3ps-work-running { animation:none; } }
+.h3ps-work-waiting { border-radius:5px; padding:1px 4px; background:var(--h3ps-control-selected); color:var(--h3ps-text); }
 
 @container prompt-slot (width < 175px) {
   .h3ps-works button[data-work-select] { font-size:var(--h3ps-font-control-sm); padding-inline:1px; gap:3px; }
@@ -143,21 +137,34 @@
 @container prompt-slot (width < 115px) {
   .h3ps-works button[data-work-select] { gap:3px; padding-inline:2px; }
 }
-.h3ps-work-index span { font-variant-numeric:tabular-nums; }
-.h3ps-work-index span::after { content:" tabs"; }
-@container prompt-toolbar (width < 640px) {
-  .h3ps-work-index span::after { display:none; }
-  .h3ps-tabline .h3ps-work-index { padding-inline:5px; }
+.h3ps-work-index span { font-variant-numeric:tabular-nums; min-width:2ch; }
+@container prompt-toolbar (width < 550px) {
+  .h3ps-output-toolbar .h3ps-history-toggle[aria-expanded=false] span { display:none; }
+}
+@container prompt-toolbar (width < 600px) {
+  .h3ps-tab-navigation > button:not(.h3ps-work-index) { width:23px; }
 }
 @container prompt-toolbar (width < 410px) {
   .h3ps-tabline { gap:2px; }
   .h3ps-work-index svg { display:none; }
+  .h3ps-tab-navigation > button:not(.h3ps-work-index) { width:19px; }
   .h3ps-tabline .h3ps-work-add, .h3ps-tabline .h3ps-work-index { padding-inline:3px; }
 }
 @media (max-width:1200px) {
   .h3ps-root .h3ps-modes [data-mode] {
     min-width:max-content; flex:1 1 auto; padding-inline:5px;
   }
+}
+/* Only the stacked, scrollable mobile workspace needs its own row. Never
+   squeeze the document icon or close button under the page controls. */
+@media (max-width:510px) {
+  .h3ps-root.has-work-tabs .h3ps-output-mobile-toolbar {
+    flex-wrap:wrap; justify-content:space-between; row-gap:6px;
+  }
+  .h3ps-output-mobile-toolbar .h3ps-tabline { flex:1 0 100%; order:1; }
+  .h3ps-output-mobile-toolbar .h3ps-tab-navigation > button:not(.h3ps-work-index) { width:27px; }
+  .h3ps-output-mobile-toolbar .h3ps-work-index svg { display:block; }
+  .h3ps-output-mobile-toolbar .h3ps-history-toggle[aria-expanded=false] span { display:inline; }
 }
 @media (max-width:480px) {
   .h3ps-root .h3ps-modes { gap:1px; padding-inline:6px; }

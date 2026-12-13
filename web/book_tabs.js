@@ -1,7 +1,7 @@
-import { frameLabel, glyph, tabLayout, tabWindow } from "./book_ui.js";
+import { frameLabel, glyph, tabLayout, tabPage, tabWindow } from "./book_ui.js";
 
 // Share the prompt toolbar instead of adding a third row of selectors. Overflow
-// opens a searchable list of *all* documents, not a cropped or scrolling tab.
+// pages between whole tabs; the count also opens a searchable list of all tabs.
 export function createBookTabs({ root, icon, escape, select, action, rename, thumbnails }) {
   const panel = root.querySelector(".h3ps-output-toolbar");
   const modal = root.querySelector(".h3ps-modal");
@@ -10,15 +10,21 @@ export function createBookTabs({ root, icon, escape, select, action, rename, thu
   bar.hidden = true;
   bar.innerHTML = `<div class="h3ps-works" role="tablist" aria-label="Prompt tabs"></div>
     <button type="button" class="h3ps-work-add" title="New tab" aria-label="New tab" data-work-add>${icon("plus",17)}</button>
-    <button type="button" class="h3ps-work-index" data-work-index title="View all tabs" aria-label="View all tabs" aria-expanded="false" hidden>
-      ${glyph("list")}<span></span></button>`;
+    <div class="h3ps-tab-navigation" role="group" aria-label="More tabs" hidden>
+      <button type="button" data-work-prev title="Previous tabs · Shift+click for first" aria-label="Previous tabs">${icon("chevron",16)}</button>
+      <button type="button" class="h3ps-work-index" data-work-index title="View all tabs" aria-label="View all tabs" aria-expanded="false" hidden>
+        ${glyph("list")}<span></span></button>
+      <button type="button" data-work-next title="Next tabs · Shift+click for last" aria-label="Next tabs">${icon("chevron",16)}</button>
+    </div>`;
   panel.querySelector("[data-output-label]").after(bar);
-  const strip = bar.firstElementChild, indexButton = bar.lastElementChild;
+  const strip = bar.firstElementChild, nav = bar.lastElementChild;
+  const indexButton = nav.querySelector("[data-work-index]");
+  const prev = nav.firstElementChild, next = nav.lastElementChild;
   const menu = document.createElement("div");
   menu.className = "h3ps-work-menu";
   menu.hidden = true;
   modal.append(menu);
-  let group, stamp, editing, actionTarget, jobState, first = 0;
+  let group, stamp, editing, actionTarget, jobState, first = 0, limit = 0, pageOwner;
   const selected = () => group.tabs.find(t => t.id === group.active);
   function dismiss(focus = false) {
     if (menu.hidden) return false;
@@ -134,15 +140,18 @@ export function createBookTabs({ root, icon, escape, select, action, rename, thu
     const space = Math.floor(width(bar)-width(strip.nextElementSibling)-gap);
     const ideal = Math.floor(parseFloat(getComputedStyle(tabs[0]).maxWidth));
     const { overflow } = tabLayout(tabs.length,space,ideal,0);
-    indexButton.hidden = !overflow;
-    const { available, slot } = tabLayout(tabs.length,space,ideal,width(indexButton)+gap);
+    nav.hidden = indexButton.hidden = !overflow;
+    const { available, slot } = tabLayout(tabs.length,space,ideal,width(nav)+gap);
     strip.style.setProperty("--h3-book-slot",slot+"px");
     if (!overflow && actionTarget === indexButton) dismiss();
     const active = group.tabs.findIndex(t=>t.id === group.active);
-    const [start,end] = tabWindow(tabs.map(()=>slot),active,available,first);
+    const [start,end] = tabWindow(tabs.map(()=>slot),active,available,pageOwner === group.active ? active : first);
     first = start;
+    limit = end;
+    prev.disabled = start === 0;
+    next.disabled = end === tabs.length;
     tabs.forEach((t,i) => { t.hidden = i < start || i >= end; });
-    const busy = tabs.filter(t => t.hidden && t.querySelector(".h3ps-work-running,.h3ps-work-waiting")).length;
+    const busy = tabs.filter(t => t.hidden && t.querySelector('[aria-busy="true"]')).length;
     indexButton.classList.toggle("has-work",!!busy);
     indexButton.title = "View all " + tabs.length + " tabs" + (busy ? " · " + busy + " busy out of view" : "");
     indexButton.setAttribute("aria-label",indexButton.title);
@@ -157,8 +166,8 @@ export function createBookTabs({ root, icon, escape, select, action, rename, thu
       const busy = ["running","waiting"].includes(status?.type);
       const title = escape(t.name + (status ? " · " + status.title : ""));
       return `<div class="h3ps-work-tab${active ? " is-current" : ""}">
-        <button type="button" data-work-select="${escape(t.id)}" role="tab" aria-selected="${active}" tabindex="${active ? 0 : -1}" title="${title}">
-          ${preview(t)}<span>${escape(t.name)}</span>${status ? `<i class="h3ps-work-${status.type}" aria-label="${escape(status.title)}">${escape(status.label)}</i>` : ""}
+        <button type="button" data-work-select="${escape(t.id)}" role="tab" aria-selected="${active}" aria-busy="${busy}" aria-label="${title}" tabindex="${active ? 0 : -1}" title="${title}">
+          ${preview(t)}<span>${escape(t.name)}</span>${status && status.type !== "running" ? `<i class="h3ps-work-${status.type}" aria-label="${escape(status.title)}">${escape(status.label)}</i>` : ""}
         </button>
         ${active ? `<button type="button" data-work-menu title="Tab actions" aria-label="Tab actions" aria-expanded="false">${icon("chevron",14)}</button>` : ""}
         ${group.tabs.length > 1 && !busy ? `<button type="button" data-work-close="${escape(t.id)}" title="Close tab" aria-label="Close ${escape(t.name)}">${icon("close",14)}</button>` : ""}
@@ -176,9 +185,29 @@ export function createBookTabs({ root, icon, escape, select, action, rename, thu
     if (!menu.hidden && keepIndex) menu.querySelector("input")?.oninput();
   }
   new ResizeObserver(() => { fit(); position(); }).observe(bar);
+  async function navigate(id, focus, page = false) {
+    if (!id) return;
+    if (page) pageOwner = id;
+    try {
+      await select(id);
+      // A restore makes the workspace inert while its references load. Only
+      // return keyboard focus if the user hasn't subsequently moved elsewhere.
+      const current = document.activeElement;
+      if (focus && (current === document.body || bar.contains(current))) {
+        const owner = strip.querySelector('[aria-selected="true"]');
+        (focus === true || focus.disabled ? owner : focus)?.focus({preventScroll:true});
+      }
+    } finally {
+      if (page) pageOwner = null;
+    }
+  }
   bar.addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
     if (b === indexButton) overview();
+    else if (b === prev || b === next) {
+      const i = tabPage(first,limit,group.tabs.length,b === prev ? -1 : 1,e.shiftKey);
+      if (i !== null) navigate(group.tabs[i].id,!e.detail && b,true);
+    }
     else if (b.hasAttribute("data-work-add")) action("new");
     else if (b.hasAttribute("data-work-menu")) show(b);
     else if (b.dataset.workClose) {
@@ -191,10 +220,10 @@ export function createBookTabs({ root, icon, escape, select, action, rename, thu
     const i = group.tabs.findIndex(t => t.id === e.target.dataset.workSelect);
     if (e.key === "F2") { e.preventDefault(); begin(group.tabs[i].id); }
     if (!["ArrowLeft","ArrowRight","Home","End"].includes(e.key)) return;
-    e.preventDefault();
+    e.preventDefault(); e.stopPropagation();
     const step = e.key === "ArrowRight" ? 1 : -1;
     const j = e.key === "Home" ? 0 : e.key === "End" ? group.tabs.length-1 : (i+step+group.tabs.length)%group.tabs.length;
-    select(group.tabs[j].id);
+    navigate(group.tabs[j].id,true);
   });
   strip.addEventListener("dblclick",e => {
     const id = e.target.closest("[data-work-select]")?.dataset.workSelect;

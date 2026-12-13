@@ -6,9 +6,6 @@
   .h3ps-modes button[data-mode="Reference"]::before { left:-5px; }
   .h3ps-assets, .h3ps-assets.is-reference { grid-template-columns: repeat(auto-fill, minmax(132px, 150px)); }
   .h3ps-media { min-height: 150px; }
-  .h3ps-settings-content { grid-template-columns:1fr; }
-  .h3ps-inference-settings { grid-row:auto; }
-  .h3ps-system-prompts-grid { grid-template-columns:1fr; }
 }
 
 @media (max-height: 800px) {
@@ -111,7 +108,7 @@
   .h3ps-model-setup-row { min-height:calc(55px * var(--h3ps-interface-scale)); padding:calc(8px * var(--h3ps-interface-scale)) calc(9px * var(--h3ps-interface-scale)); }
   .h3ps-model-setup-row strong { font-size:var(--h3ps-font-control-sm); }
   .h3ps-model-setup-row small { margin-top:2px; color:var(--h3ps-text-responsive-help); font-size:var(--h3ps-font-label-sm); line-height:1.35; }
-  .h3ps-model-setup-row .h3ps-model-source { color:#7f8d9d; }
+  .h3ps-model-setup-row .h3ps-model-source { color:var(--h3ps-dim); }
   .h3ps-model-files > button, .h3ps-model-files a { font-size:var(--h3ps-font-label-sm); }
   .h3ps-other-models-trigger { min-height:calc(46px * var(--h3ps-interface-scale)); padding:0 calc(10px * var(--h3ps-interface-scale)); }.h3ps-other-models-trigger strong { font-size:var(--h3ps-font-control); }.h3ps-other-models-trigger small { font-size:var(--h3ps-font-label-sm); }
   .h3ps-other-models-popover > header { height:calc(54px * var(--h3ps-interface-scale)); }.h3ps-other-models-popover > header strong { font-size:var(--h3ps-font-body); }.h3ps-other-models-popover > header small { font-size:var(--h3ps-font-label); }
@@ -208,25 +205,13 @@
 @media (max-width: 920px) {
   .h3ps-modal { inset: 12px auto auto 50%; width: calc(100vw - 24px); height: calc(100vh - 24px); }
   .h3ps-header { flex-wrap: wrap; }
-  .h3ps-settings-heading { padding-inline: calc(20px * var(--h3ps-interface-scale)); }
-  .h3ps-settings-content {
-    grid-template-columns: 1fr;
-    grid-template-areas: "provider" "model" "runtime" "prompt" "additional";
-    gap: calc(26px * var(--h3ps-interface-scale));
-    width: min(720px, calc(100% - 32px));
-  }
-  .h3ps-provider-settings { position: static; }
-  .h3ps-provider-selector { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 580px) {
   .h3ps-api-layout,
   .h3ps-api-custom-options { grid-template-columns: 1fr; }
   .h3ps-api-preset-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .h3ps-provider-selector,
   .h3ps-external-connection form { grid-template-columns: 1fr; }
-  .h3ps-settings-view .h3ps-runtime-settings > .h3ps-runtime-settings-grid { flex-direction:column; }
-  .h3ps-settings-heading em { display: none; }
   .h3ps-system-prompt-overview { max-width: none; }
 }
 
@@ -245,23 +230,6 @@
   .h3ps-root.is-fullscreen .h3ps-add-asset { height: 164px; }
   .h3ps-root.is-fullscreen .h3ps-editor,
   .h3ps-root.is-fullscreen .h3ps-editor-highlight { font-size: var(--h3ps-font-body-lg) !important; line-height: 1.64 !important; }
-  .h3ps-root.is-fullscreen .h3ps-settings-heading { min-height: 88px; padding-inline: max(40px, calc((100% - 1420px) / 2)); }
-  .h3ps-root.is-fullscreen .h3ps-settings-heading strong { font-size: var(--h3ps-font-display); }
-  .h3ps-root.is-fullscreen .h3ps-settings-heading em { font-size: var(--h3ps-font-body); }
-  .h3ps-root.is-fullscreen .h3ps-settings-content {
-    grid-template-columns: 290px minmax(0, 1fr);
-    gap: 0 64px;
-    width: min(1420px, calc(100% - 80px));
-    padding-top: 38px;
-  }
-  .h3ps-root.is-fullscreen .h3ps-provider-selector > button { min-height: calc(64px * var(--h3ps-interface-scale)); padding: calc(9px * var(--h3ps-interface-scale)) calc(12px * var(--h3ps-interface-scale)); }
-  .h3ps-root.is-fullscreen .h3ps-provider-selector strong { font-size: var(--h3ps-font-body-sm); }
-  .h3ps-root.is-fullscreen .h3ps-provider-selector small { font-size: var(--h3ps-font-label-sm); }
-  .h3ps-root.is-fullscreen .h3ps-settings-card > header strong,
-  .h3ps-root.is-fullscreen .h3ps-settings-view .h3ps-runtime-settings > header strong,
-  .h3ps-root.is-fullscreen .h3ps-settings-section-heading strong { font-size: var(--h3ps-font-subheading-lg); }
-  .h3ps-root.is-fullscreen .h3ps-installed-model-control { min-height: calc(61px * var(--h3ps-interface-scale)); padding: calc(9px * var(--h3ps-interface-scale)) calc(11px * var(--h3ps-interface-scale)); }
-  .h3ps-root.is-fullscreen .h3ps-installed-model-control select { font-size: var(--h3ps-font-control); }
 }
 
 .h3ps-root.is-fullscreen .h3ps-assets,
@@ -335,6 +303,79 @@
   .h3ps-footer-actions { width: 100%; justify-content: space-between; margin-left: 0; }
   .h3ps-generation-options { flex: 1; }
   .h3ps-primary-button { min-width: 132px; }
+}
+
+/* Settings adapts to the width left beside its rail, including fullscreen. */
+@media (min-width:2000px) and (min-height:1000px) {
+  .h3ps-root.is-settings-open:not(.is-fullscreen) .h3ps-modal {
+    width:min(calc(1400px * var(--h3ps-interface-scale-soft)), calc(100vw - 80px));
+    height:min(calc(955px * var(--h3ps-interface-scale-soft)), calc(100dvh - 64px));
+  }
+  .h3ps-settings-view .h3ps-system-prompt-card textarea { height:470px; }
+}
+@media (max-width:970px) {
+  .h3ps-settings-view { grid-template-columns:215px minmax(0,1fr); }
+  .h3ps-settings-rail { padding-inline:10px; }
+  .h3ps-root .h3ps-settings-rail button { padding-inline:.65em; gap:.65em; }
+  .h3ps-settings-rail nav small { font-size:.8em; }
+}
+@media (max-width:760px) {
+  .h3ps-root.is-settings-open:not(.is-fullscreen) .h3ps-modal { width:calc(100vw - 16px); height:calc(100dvh - 16px); }
+  .h3ps-root.is-settings-open .h3ps-modal { grid-template-rows:auto minmax(0,1fr); }
+  .h3ps-root.is-settings-open .h3ps-header { padding-block:6px; gap:6px; }
+  .h3ps-root.is-settings-open .h3ps-brandmark { width:32px; height:28px; }
+  .h3ps-root.is-settings-open .h3ps-header-meta { gap:3px; }
+  .h3ps-root.is-settings-open .h3ps-settings-heading { margin-inline:2px; }
+  .h3ps-root.is-settings-open .h3ps-settings-crumb,
+  .h3ps-root.is-settings-open .h3ps-settings-heading button span { display:none; }
+  .h3ps-settings-view { grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr); }
+  .h3ps-settings-rail { flex-direction:row; align-items:center; padding:.65em .95em; gap:8px; border:0; border-bottom:1px solid var(--h3ps-divider); }
+  .h3ps-settings-active { flex:1; min-width:0; }
+  .h3ps-settings-rail nav, .h3ps-settings-active > span, .h3ps-settings-active .h3ps-provider-icon, .h3ps-settings-active svg { display:none; }
+  .h3ps-settings-rail select { display:block; width:min(48%, 180px); }
+  .h3ps-root .h3ps-settings-active button { text-align:right; min-height:0; padding:0; width:100%; }
+  .h3ps-settings-active small { margin:0; }
+}
+@container h3ps-page (max-width:725px) {
+  .h3ps-settings-content { width:calc(100% - 36px); padding:25px 0; }
+  .h3ps-settings-title { margin-bottom:1.6em; }
+  .h3ps-settings-title strong { font-size:1.58em; }
+  .h3ps-settings-title > span:first-child { min-width:0; }
+  .h3ps-settings-message { padding:1.25em; gap:1em; }
+  .h3ps-settings-view .h3ps-model-choice { flex-wrap:wrap; gap:.75em; padding:1.1em; }
+  .h3ps-model-glyph { width:2.75em; }
+  .h3ps-model-choice .h3ps-choice-copy { flex-basis:calc(100% - 5.8em); }
+  .h3ps-model-choice > svg { order:-1; margin-left:auto; }
+  .h3ps-model-choice > :is(.h3ps-model-glyph,.h3ps-choice-copy) { order:-2; }
+  .h3ps-direct-runtime-state { padding:1.15em; }
+  .h3ps-settings-view .h3ps-api-preset-list { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .h3ps-settings-view :is(.h3ps-api-custom-options,.h3ps-external-connection form) { grid-template-columns:minmax(0,1fr); }
+  .h3ps-settings-view .h3ps-runtime-settings { --h3ps-runtime-field-width:120px; }
+  .h3ps-settings-view .h3ps-runtime-control:has(.h3ps-runtime-custom:not([hidden])) > span:first-child { flex-basis:100%; }
+}
+@container h3ps-page (max-width:500px) {
+  .h3ps-settings-message { flex-direction:column; }
+  .h3ps-setup-art { width:4.5em; }
+  .h3ps-settings-message > div { width:100%; }
+  .h3ps-direct-runtime-command { grid-template-columns:minmax(0,1fr); }
+  .h3ps-direct-runtime-command button { justify-self:end; }
+  .h3ps-settings-view [data-direct-projector] .h3ps-field { grid-template-columns:minmax(0,1fr); }
+  .h3ps-settings-title { align-items:flex-start; flex-wrap:wrap; gap:4px; }
+  .h3ps-settings-view .h3ps-settings-title > button { padding-inline:.66em; }
+  .h3ps-model-subhead, .h3ps-direct-meta { flex-wrap:wrap; }
+  .h3ps-direct-meta [data-model-source-label] { margin-bottom:0; }
+  .h3ps-direct-meta [data-model-scan-slot] { flex:1 0 7.5em; }
+  .h3ps-direct-meta:has(details[open]) [data-model-source-label] { float:none; }
+  .h3ps-settings-view .h3ps-runtime-control > span:first-child { flex-basis:100%; }
+  .h3ps-settings-view .h3ps-runtime-custom > span { display:none; }
+  .h3ps-settings-view .h3ps-runtime-settings { --h3ps-runtime-field-width:min(112px, 42cqw); }
+  .h3ps-settings-view .h3ps-direct-advanced-body { padding-left:.5em; }
+  .h3ps-root .h3ps-profile-tabs button { font-size:.87em; padding:.6em .2em; }
+  .h3ps-system-prompt-card .h3ps-system-prompt-panel footer { gap:.45em; }
+  .h3ps-system-prompt-card .h3ps-system-prompt-panel footer [data-system-prompt-reset] { margin-left:auto; }
+  .h3ps-system-prompt-card .h3ps-system-prompt-panel footer::after { content:""; flex-basis:100%; order:1; }
+  .h3ps-system-prompt-card .h3ps-system-prompt-panel footer :is([data-system-prompt-save],[data-system-prompt-cancel]) { order:2; }
+  .h3ps-settings-view .h3ps-book-meter { padding:1em; }
 }
 
 @media (prefers-reduced-motion: reduce) {

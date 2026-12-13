@@ -3,7 +3,7 @@ import { clampPanelPosition, workflowMediaSnapshot } from "./workflow_media.js";
 const DRAG_TYPE = "application/x-h3ps-workflow-media";
 const POSITION_KEY = "h3ps-floating-media-position";
 
-export function createFloatingMediaPanel({ app, getState, transfer, icon, openWriter, storage = localStorage }) {
+export function createFloatingMediaPanel({ app, getState, transfer, icon, openWriter, onClose, storage = localStorage }) {
   const root = document.createElement("section");
   root.className = "h3ps-root h3ps-media-float";
   root.setAttribute("aria-label", "Prompt Writer media");
@@ -138,7 +138,7 @@ export function createFloatingMediaPanel({ app, getState, transfer, icon, openWr
   });
   root.querySelector("[data-float-writer]").addEventListener("click", openWriter);
   root.querySelector("[data-float-close]").addEventListener("click", close);
-  function close() { opened = false; visibility(); app.canvas?.canvas?.focus(); }
+  function close() { opened = false; visibility(); onClose?.(); app.canvas?.canvas?.focus(); }
   visibility();
   return {
     open() { opened = true; suspended = false; visibility(); header.focus({ preventScroll: true }); },

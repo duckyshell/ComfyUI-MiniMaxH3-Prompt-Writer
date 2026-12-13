@@ -130,7 +130,7 @@ export function createSequenceWorkspace(host) {
       <div class="h3ps-sequence-conditioning" data-seq-chrome aria-label="Chunk conditioning"></div>
       <div class="h3ps-sequence-editor" data-seq-chrome><div class="h3ps-editor-highlight h3ps-sequence-highlights" data-seq-highlights aria-hidden="true"></div><textarea spellcheck="false" class="h3ps-sequence-prompt" data-seq-prompt data-seq-chrome placeholder="The generated H3 prompt will appear here"></textarea></div><pre class="h3ps-sequence-reader-text h3ps-editor-highlight" data-seq-reader-text hidden></pre>
       <div class="h3ps-sequence-chunk-actions" data-seq-chrome>${button("refine-open","Refine")}${button("generate","Regenerate")}${copyButtonMarkup(host.icon,'data-seq-action="copy" title="Copy prompt" aria-label="Copy prompt"')}${iconButton("undo","Undo AI replacement","undo")}${iconButton("redo","Redo AI replacement","redo")}</div>
-      <div class="h3ps-refine" data-seq-refine data-seq-chrome hidden><div class="h3ps-refine-heading"><span><strong data-seq-refine-title></strong><small>Describe only what should change</small></span></div><textarea spellcheck="false" data-seq-refine-instruction placeholder="Describe only what should change"></textarea><div class="h3ps-refine-actions">${button("refine-close","Cancel")}<button type="button" class="h3ps-refine-submit" data-seq-action="refine">${host.icon("spark",13)} Refine</button></div></div>`;
+      <div class="h3ps-refine" data-seq-refine data-seq-chrome hidden><div class="h3ps-refine-heading"><span><strong data-seq-refine-title></strong><small>Describe only what should change</small></span></div><textarea spellcheck="false" data-seq-refine-instruction placeholder="Describe only what should change"></textarea><div class="h3ps-refine-actions">${button("refine-close","Cancel")}<button type="button" class="h3ps-refine-submit" data-seq-action="refine">${host.icon("write",13)} Refine</button></div></div>`;
     return section;
   }
   function render() {
@@ -188,7 +188,7 @@ export function createSequenceWorkspace(host) {
       if(name==="single" || name==="sequence") { setSplitMenuOpen(selector,false); setEnabled(name==="sequence"); }
       else if(name==="copy" || name==="copy-all") {
         const index=state.chunks.findIndex(c=>c.attention);
-        if(name==="copy-all" && index>=0) { host.error(Object.assign(new Error(`Chunk ${index+1} needs attention. Edit, Refine or Regenerate it before Copy All.`),{severity:"warning"})); return; }
+        if(name==="copy-all" && index>=0) { host.error(Object.assign(new Error(`Chunk ${index+1} needs attention. Edit, Refine or Regenerate it before Copy All.`),{severity:"warning",chunkId:state.chunks[index].id})); return; }
         await host.copy(name==="copy"?c.prompt:aggregate(state));
       }
       else if(!controller.busy) {

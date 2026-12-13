@@ -1,3 +1,15 @@
+// Deliberately the same waveform in the Media panel and the saved-work
+// browser. It represents the file type, not amplitude data from a recording.
+export function audioWave() {
+  return '<span class="h3ps-wave" aria-hidden="true">' + "<i></i>".repeat(9) + "</span>";
+}
+
+export function previewAsset(assets) {
+  // A missing visual preview should not mislabel mixed media as audio.
+  const visual = assets.filter(a=>a.type === "image" || a.type === "video");
+  return visual.find(a=>a.version_key) || visual[0] || assets.find(a=>a.type === "audio");
+}
+
 // Reserve the complete add button first. Use a list only when a tab
 // would not fit, accounting for the width of the list itself when shown.
 export function tabLayout(total, space, ideal, listSpace, gap = 3) {
@@ -24,6 +36,15 @@ export function tabWindow(widths, active, available, previous = 0) {
   while (left > previous && extend(true)) { /* keep visible neighbors stable */ }
   while (extend(false) || extend(true)) { /* fill any remaining space */ }
   return [left,right];
+}
+
+// Jump by a whole visible group, without intermediates changing the active
+// session. Shift-click is the mouse equivalent of Home/End on a focused tab.
+export function tabPage(first, end, total, direction, edge = false) {
+  if (end <= first || first < 0 || end > total) return null;
+  if (direction < 0 && first > 0) return edge ? 0 : Math.max(0, first - (end - first));
+  if (direction > 0 && end < total) return edge ? total - 1 : end;
+  return null;
 }
 
 export const frameLabel = entry => entry.space === "image" || entry.mode === "H3Image"

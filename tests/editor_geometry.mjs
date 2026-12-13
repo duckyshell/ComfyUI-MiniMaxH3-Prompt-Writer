@@ -1,8 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {fitTextarea} from '../web/writer_controls.js';
+import {fitTextarea,briefRowRange,updateDuration,MAX_VIDEO_SECONDS} from '../web/writer_controls.js';
 import {cropRect,resizeCrop,trimRange} from '../web/media_editor.js';
+
+test('single video displays an explicit legacy choice without changing the saved value',()=>{
+  const slider={style:{setProperty:(name,value)=>slider.fill=value},setAttribute(){},removeAttribute(key){delete this[key]}};
+  const label={},fix={};
+  const root={querySelector:q=>new Map([["[data-duration-label]",label],["[data-duration-fix]",fix],["[data-duration-slider]",slider]]).get(q)};
+  assert.equal(MAX_VIDEO_SECONDS,15);
+  updateDuration(root,20);
+  assert.equal(slider.value,"15");assert.equal(slider.fill,"100%");
+  assert.equal(fix.hidden,false);assert.equal(fix.textContent,"20s · Set 15s");
+  updateDuration(root,15,362);
+  assert.equal(slider.title,"15 seconds · 362 frames");assert.equal(fix.hidden,true);
+  updateDuration(root,1);
+  assert.equal(slider.fill,"0%");assert.equal(label.textContent,"1 second");
+  assert.equal(slider.title,undefined);
+});
 
 test('editor crop remains source-bound at all handles, ratios and snap settings',()=>{
   for(const direction of ['n','s','e','w','nw','ne','sw','se','move'])for(const ratio of [null,1,16/9,9/16])for(const delta of [-1000,-20,0,20,1000])for(const snap of [false,true]){
@@ -53,4 +68,13 @@ test('textarea autosizing preserves ancestor scroll offsets after temporary layo
   assert.equal(editor.style.height,'2100px');
   assert.equal(panel.scrollTop,1200);
   assert.equal(workspace.scrollTop,640);
+});
+
+test('Creative brief row limits use the visible panel and font size without losing the saved preference',()=>{
+  for (const [line,padding,minimum,viewport] of [[19,20,105,780],[24,24,105,712],[18,18,80,320],[24,25,125,2160]]) {
+    const {min,max}=briefRowRange(line,padding,minimum,viewport);
+    assert.ok(min>=3 && min<max && max<=48);
+    assert.ok(max*line+padding<=viewport*.82);
+  }
+  assert.ok(briefRowRange(24,24,105,730).max<briefRowRange(19,20,105,730).max);
 });

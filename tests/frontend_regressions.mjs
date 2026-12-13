@@ -86,7 +86,8 @@ const {
 } = await import(`data:text/javascript;base64,${stateEncoded}`);
 const settingsSource = await readFile(new URL("../web/settings.js", import.meta.url), "utf8");
 const settingsEncoded = Buffer.from(settingsSource).toString("base64");
-const { settingsMarkup } = await import(`data:text/javascript;base64,${settingsEncoded}`);
+import { Window } from "happy-dom";
+const { settingsMarkup, promptEdits, syncSettingsNavigation, bindSettingsNavigation } = await import(`data:text/javascript;base64,${settingsEncoded}`);
 const mainSource = await readFile(new URL("../web/main.js", import.meta.url), "utf8");
 const composerSource = await readFile(new URL("../web/media_composer.js", import.meta.url), "utf8");
 const styleModules = [
@@ -515,7 +516,8 @@ test("technical errors reuse workspace-click dismissal without closing on the op
   assert.match(mainSource, /studio\.toastDismissOnWorkspaceClick = false/);
   assert.match(mainSource, /setTimeout\(\(\) => \{[\s\S]{0,300}studio\.toastDismissOnWorkspaceClick = dismissOnWorkspaceClick/);
   assert.match(mainSource, /studio\.toastDismissOnWorkspaceClick && !event\.target\.closest\("\[data-h3ps-toast\]"\)/);
-  assert.doesNotMatch(mainSource, /data-toast-dismiss/);
+  assert.match(mainSource, /data-toast-dismiss aria-label="Dismiss notification"/);
+  assert.match(mainSource, /\[data-toast-dismiss\].*onclick = \(\) => hideToast\(\)/);
 });
 
 test("Thinking fallback suggests more context only when Direct GGUF was context-limited", () => {
@@ -1304,7 +1306,7 @@ test("Settings separates providers, installed models, diagnostics, and verified 
   assert.match(markup, /API providers/);
   assert.match(markup, /data-installed-model/);
   assert.match(markup, /Installed models/);
-  assert.match(markup, /h3ps-installed-model-heading">Select Model/);
+  assert.match(markup, /data-installed-model-heading>Prompt model/);
   assert.doesNotMatch(markup, /Model used for Direct GGUF/);
   assert.match(markup, /data-model-refresh/);
   assert.match(markup, /data-model-scan-slot/);
@@ -1316,7 +1318,9 @@ test("Settings separates providers, installed models, diagnostics, and verified 
   assert.doesNotMatch(markup, /<strong>Context<\/strong>/);
   assert.match(mainSource, /llama-cpp-python is not installed/);
   assert.match(mainSource, /data-copy-direct-runtime-command/);
-  assert.match(mainSource, /Close ComfyUI, run this from your ComfyUI Portable folder/);
+  assert.match(mainSource, /Close ComfyUI\. Open PowerShell in your ComfyUI Portable folder/);
+  assert.match(mainSource, /actions\.tested_environment === true/);
+  assert.match(mainSource, /onboarding\.tested_environment === true/);
   assert.match(mainSource, /Installation guide ↗/);
   assert.match(mainSource, /Troubleshooting guide ↗/);
   assert.match(mainSource, /llama-cpp-python is installed, but the runtime is not usable/);
@@ -1327,7 +1331,7 @@ test("Settings separates providers, installed models, diagnostics, and verified 
   assert.doesNotMatch(mainSource, /dependency !== "llama-cpp-python"/);
   assert.match(mainSource, /Troubleshooting ↗/);
   assert.match(mainSource, /refreshGGUFRuntimeDiagnostics\(\)/);
-  assert.match(markup, /h3ps-model-icon h3ps-provider-icon[^>]+data-provider-icon="direct"/);
+  assert.match(markup, /h3ps-installed-model-control h3ps-model-choice/);
   assert.match(mainSource, /runtimeSettings\.hidden = !\["direct", "ollama"\]\.includes\(provider\)/);
   assert.doesNotMatch(mainSource, /Context is sent explicitly with each request/);
   assert.match(mainSource, /studio\.selectedModel\?\.family === "gguf"/);
@@ -1338,14 +1342,16 @@ test("Settings separates providers, installed models, diagnostics, and verified 
   assert.match(mainSource, /Choose a model for your GPU/);
   assert.match(mainSource, /<code>\$\{escapeHtml\(command\)\}<\/code>/);
   assert.match(mainSource, /h3ps-ollama-model-state/);
-  assert.match(mainSource, /is-detected/);
+  assert.match(mainSource, /data-ollama-tier/);
+  assert.doesNotMatch(mainSource, /ollamaJourneyMarkup|h3ps-ollama-journey/);
   assert.match(mainSource, /Detected/);
   assert.doesNotMatch(mainSource, /Recommended for your GPU|Lighter model|Larger model/);
   assert.match(mainSource, /data-ollama-model/);
   assert.match(mainSource, /data-ollama-add-model/);
   assert.match(mainSource, /\+ Add model/);
-  assert.match(skinSource, /h3ps-root \.h3ps-ollama-add-model-toggle[^}]+color: var\(--h3ps-accent-strong\)[^}]+font-size: var\(--h3ps-font-label-sm\)[^}]+cursor: pointer/);
-  assert.match(skinSource, /h3ps-ollama-model-select select[\s\S]{0,900}background-position: right 12px center[\s\S]{0,300}cursor: pointer/);
+  assert.match(skinSource, /h3ps-root \.h3ps-model-subhead button[^}]+color:var\(--h3ps-text-secondary\)[^}]+font-size:var\(--h3ps-font-help\)/);
+  assert.match(skinSource, /h3ps-model-choice > select[^}]*width:100%; height:100%; opacity:0; cursor:pointer/);
+  assert.match(skinSource, /h3ps-model-choice:focus-within[^}]*outline:2px solid/);
   assert.match(skinSource, /h3ps-api-model-select select[\s\S]{0,900}background-position: right 12px center[\s\S]{0,300}cursor: pointer/);
   assert.match(mainSource, /Choose another tested model/);
   assert.match(mainSource, /studio\.ollamaAddModelOpen = !studio\.ollamaAddModelOpen/);
@@ -1354,7 +1360,7 @@ test("Settings separates providers, installed models, diagnostics, and verified 
   assert.match(mainSource, /syncOllamaAutoDetection/);
   assert.match(mainSource, /setTimeout\(\(\) => refreshOllama\(\{ automatic: true \}\), 4000\)/);
   assert.match(mainSource, /data-provider-icon="external"/);
-  assert.match(mainSource, /data-provider-icon="ollama"/);
+  assert.match(markup, /data-provider-icon="ollama"/);
   for (const providerIcon of ["api-gemini", "api-openai", "api-openrouter", "api-custom"]) {
     assert.match(mainSource, new RegExp(`icon: "${providerIcon}"`));
     assert.match(skinSource, new RegExp(`data-provider-icon="${providerIcon}"`));
@@ -1373,16 +1379,43 @@ test("Reference defaults use plain Picture 1 and Video 1 text while canonical ta
   assert.match(skinSource, /\.h3ps-assets:has\(> \.h3ps-empty-drop:only-child\) \{ grid-template-columns: minmax\(0, 1fr\); \}/);
 });
 
-test("Settings shows compact global System Prompt summaries and an on-demand editor", () => {
+test("Settings navigation preserves the active provider and isolates unsaved profile drafts", () => {
+  const window = new Window();
+  const root = window.document.body;
+  root.innerHTML = settingsMarkup(() => "");
+  const studio = {root, settingsProvider:"direct", selectedModel:{family:"gguf", name:"Folder/A", runtime_ready:true}};
+  const global = {}, linked = {};
+  promptEdits(global).set("standard","pending");
+  assert.equal(promptEdits(linked).size,0);
+  assert.equal(promptEdits(global).get("standard"),"pending");
+  assert.deepEqual(global,{});
+  bindSettingsNavigation(root, page => { studio.settingsPane = page; syncSettingsNavigation(studio); });
+  syncSettingsNavigation(studio);
+  assert.equal(root.querySelector('[aria-selected="true"]').dataset.providerOption,"direct");
+  root.querySelector('[data-settings-tab="prompts"]').click();
+  assert.equal(root.querySelector('[data-settings-page="prompts"]').hidden,false);
+  assert.equal(root.querySelector('[data-settings-page="providers"]').hidden,true);
+  assert.equal(root.querySelector('[data-active-provider]').dataset.activeProvider,"direct");
+  assert.equal(root.querySelector('[data-active-provider] strong').textContent,"A");
+  assert.equal(root.querySelector('[data-settings-jump]').value,"prompts");
+  assert.equal(studio.settingsProvider,"direct");
+  window.close();
+});
+test("Settings opens a large inline editor with separate profile drafts, reset, cancel and explicit save", () => {
   const markup = settingsMarkup(() => "<svg></svg>");
   assert.equal((markup.match(/h3ps-system-prompt-card/g) || []).length, 1);
   assert.doesNotMatch(markup, /<small>H3 Prompt Writer<\/small>/);
-  assert.match(markup, /Prompt behavior · shared by all providers/);
-  assert.match(markup, /data-system-prompt-overview/);
-  assert.match(markup, /data-system-prompt-summary-status="standard"/);
-  assert.match(markup, /data-system-prompt-summary-status="reference"/);
-  assert.match(markup, /data-system-prompt-editor hidden/);
-  assert.match(markup, /data-system-prompt-back/);
+  assert.match(markup, /Shared by all providers/);
+  assert.match(markup, /data-system-prompt-editor>/);
+  // Generation owns [data-status]; never repurpose its selector on a profile tab.
+  assert.doesNotMatch(mainSource, /tab\.dataset\.status\s*=/);
+  assert.match(mainSource, /tab\.dataset\.promptStatus\s*=/);
+  assert.doesNotMatch(markup, /data-system-prompt-editor hidden|data-system-prompt-back/);
+  for (const profile of ["standard","reference","image"]) {
+    for (const action of ["cancel","reset","save"]) assert.ok(markup.includes(`data-system-prompt-${action}="${profile}"`));
+  }
+  assert.match(styleSources.prompts, /resize:vertical; overflow-y:auto/);
+  assert.match(mainSource, /saveCustomSystemPrompts\(localStorage, overrides\);/);
   assert.match(markup, /data-system-prompt-profile="standard"/);
   assert.match(markup, /data-system-prompt-profile="reference"/);
   assert.match(markup, /data-system-prompt-panel="standard"/);
@@ -1560,8 +1593,9 @@ test("Music 3 drafts and payload keep lyrics separate from H3 state", () => {
 
 test("active requests block add, reorder, and mode switching", () => {
   assert.match(mainSource, /error\.code === "EXTERNAL_VISION_REQUIRED"[\s\S]{0,160}showToast\("Vision model required"/);
-  assert.match(mainSource, /data-add-media \$\{studio\.requestBusy \? "disabled" : ""\}/);
-  assert.match(mainSource, /const draggable = studio\.requestBusy \? "false" : "true"/);
+  assert.match(mainSource, /function assetGrid\(.*busy = studio\?\.requestBusy\)/);
+  assert.match(mainSource, /data-add-media \$\{busy \? "disabled" : ""\}/);
+  assert.match(mainSource, /const draggable = busy \? "false" : "true"/);
   assert.match(mainSource, /dragstart[\s\S]{0,180}if \(studio\.requestBusy\)/);
   assert.match(mainSource, /drop[\s\S]{0,180}if \(studio\.requestBusy\) return/);
   assert.match(mainSource, /if \(!files\.length \|\| studio\.requestBusy\) return/);
@@ -1628,7 +1662,7 @@ test("interface size is token-based, persisted, and exposed as a header slider",
   assert.match(styleSources.foundation, /--h3ps-icon-size\) \* var\(--h3ps-interface-scale\)/);
   assert.match(styleSources.tokens, /--h3ps-interface-scale-soft:\s*1;/);
   assert.match(styleSources.tokens, /\[data-interface-size="125"\][^}]*--h3ps-interface-scale-soft:\s*1\.125/);
-  assert.match(styleSources.settings, /\.h3ps-settings-heading > \.h3ps-secondary-button \{[^}]*height:calc\(30px \* var\(--h3ps-interface-scale-soft\)\);[^}]*font-size:calc\(10\.5px \* var\(--h3ps-interface-scale-soft\)\);/);
+  assert.match(styleSources.settings, /\.h3ps-settings-heading > \.h3ps-secondary-button \{[^}]*height:calc\(32px \* var\(--h3ps-interface-scale-soft\)\);[^}]*font-size:calc\(12px \* var\(--h3ps-interface-scale-soft\)\);/);
   assert.match(styleSources.workbench, /\.h3ps-output-actions \.h3ps-secondary-button \{[^}]*height: 34px;[^}]*font-size: 11px;/);
   assert.match(styleSources.workbench, /\.h3ps-memory-action \{[^}]*height: 30px;[^}]*font-size: 10px;/);
   assert.match(styleSources.workbench, /\.h3ps-toggle-control \{[^}]*min-height: 28px;[^}]*font-size: 10\.5px;/);
@@ -1731,11 +1765,11 @@ test("refined media UI has neutral actions, no dead preview flow or reorder thum
   assert.doesNotMatch(mainSource,/h3ps-compose-button|openVideoPreview|openImagePreview|resampleCurrentVideo|h3ps-drag-ghost/);
   assert.match(mainSource,/ghost.width = ghost.height = 1/);
   assert.match(mainSource,/setDragImage\(ghost, 0, 0\)/);
-  assert.match(mainSource,/dismissOnWorkspaceClick:true/);
+  assert.match(mainSource,/dismissOnWorkspaceClick:\s*true/);
   assert.doesNotMatch(mainSource,/toast.onclick|options.persistent/);
   assert.match(mainSource,/!event.target.closest\("\[data-h3ps-toast\]"\)/);
   const fields=new Map(),classes=new Set(),timers=[];
-  const toast={classList:{contains:c=>classes.has(c),add:c=>classes.add(c),toggle:(c,on)=>on?classes.add(c):classes.delete(c)},querySelector(selector){
+  const toast={dataset:{},classList:{contains:c=>classes.has(c),add:c=>classes.add(c),toggle:(c,on)=>on?classes.add(c):classes.delete(c)},querySelector(selector){
     if(!fields.has(selector))fields.set(selector,{querySelector:()=>({})});
     return fields.get(selector);
   }};

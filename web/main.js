@@ -1,3 +1,4 @@
+import { audioWave } from "./book_ui.js";
 import { createBookQueue } from "./book_queue.js";
 import { createBookHistory } from "./book_history.js";
 import { createWriterWorkspace } from "./writer_workspace.js";
@@ -5,14 +6,14 @@ import { referenceTextRemapper } from "./reference_labels.js";
 import { draftFile, draftFilename, parseDraft } from "./draft_files.js";
 import { createDesktopNotifications } from "./desktop_notifications.js";
 import { promptHighlightMarkup } from "./prompt_highlights.js";
-import { fitTextarea, generationButtonMarkup, sequenceNotificationOptions, aspectRatioMarkup, bindAspectRatio, splitMenuMarkup, setSplitMenuOpen, copyButtonMarkup } from "./writer_controls.js";
+import { MAX_VIDEO_SECONDS, fitTextarea, bindCreativeBriefSize, generationButtonMarkup, sequenceNotificationOptions, aspectRatioMarkup, bindAspectRatio, updateDuration, splitMenuMarkup, setSplitMenuOpen, copyButtonMarkup } from "./writer_controls.js";
 import { mediaVisualDescriptor } from "./media_visual.js";
 import { createSequenceWorkspace } from "./sequence_workspace.js";
 import { generateSequence, cancelSequence } from "./api/sequence.js";
 import { app } from "/scripts/app.js";
 import { selectProjector, cancel, clearMedia, diagnoseGGUFRuntime, disconnectApiProvider, freeComfyVram, generate, getApiProviderModels, getApiProviderPresets, getGuides, getModels, getOllamaStatus, getStatus, getSystemPrompt, probeApiProvider, probeExternalServer, refine, removeMedia, reorderMedia, unloadModel, uploadMedia } from "./api/h3studio.js";
 import { comfyVramIsAlreadyEmpty, createSessionId, fileCountFromDataTransfer, insertReferenceAtCaret, isChoiceMenuInteraction, isGuideMenuInteraction, isRuntimeMenuInteraction, moveOntoTarget, replacementTargetForFileDrop, replaceEventListener, vramReleaseReachedTarget } from "./compat.js";
-import { generateModelSummaryMarkup, settingsMarkup } from "./settings.js";
+import { bindSettingsNavigation, generateModelSummaryMarkup, modelGlyph, promptEdits, settingsMarkup, settingsProviderFor, setupArt, syncSettingsNavigation } from "./settings.js";
 import {
   buildGeneratePayload,
   API_SAMPLING_FIELDS,
@@ -247,10 +248,73 @@ function newGenerationSeed() {
   return crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff;
 }
 
-function resizeSystemPromptEditor(textarea) {
-  if (!textarea) return;
-  textarea.style.height = "";
-  textarea.style.overflowY = "auto";
+const settingsPromptProfiles = ["standard", "reference", "image"];
+const loadingPrompts = new Set();
+
+function savedSystemPrompt(profile) {
+  return (studio.customSystemPrompts[profile] ?? studio.systemPromptDefaults[profile] ?? "").replace(/\r\n?/g, "\n");
+}
+
+function updateSystemPromptState(textarea) {
+  const {root, customSystemPrompts:overrides} = studio;
+  const profile = textarea.dataset.systemPrompt;
+  const staged = textarea.closest("[data-settings-view]");
+  const drafts = promptEdits(overrides);
+  const dirty = staged && drafts.has(profile);
+  const custom = Object.hasOwn(overrides, profile);
+  const status = dirty ? "Unsaved" : custom ? "Custom" : "Default";
+  const panel = textarea.closest(".h3ps-system-prompt-panel");
+  panel.querySelector("[data-system-prompt-status]").textContent = status;
+  panel.querySelector("[data-system-prompt-count]").textContent = `${textarea.value.length.toLocaleString()} / 8,000`;
+  const reset = panel.querySelector("[data-system-prompt-reset]");
+  reset.hidden = !staged && !custom;
+  reset.disabled = textarea.disabled || (staged && textarea.value === studio.systemPromptDefaults[profile]?.replace(/\r\n?/g, "\n"));
+  const summary = root.querySelector(`[data-system-prompt-summary-status="${profile}"]`);
+  if (summary) summary.textContent = status;
+  if (settingsPromptProfiles.includes(profile)) {
+    panel.classList.toggle("is-unsaved", !!dirty);
+    for (const control of panel.querySelectorAll("[data-system-prompt-save], [data-system-prompt-cancel]")) {
+      control.hidden = !staged;
+      control.disabled = !dirty || textarea.disabled;
+    }
+    const tab = root.querySelector(`[data-system-prompt-profile="${profile}"]`);
+    tab.dataset.promptStatus = drafts.has(profile) ? "Unsaved" : status;
+    tab.title = tab.dataset.promptStatus;
+    const count = settingsPromptProfiles.filter(key => Object.hasOwn(overrides, key)).length;
+    root.querySelector("[data-settings-prompt-count]").textContent = drafts.size ? "Unsaved" : count ? `${count} custom` : "";
+  } else syncMusicSystemPromptSummary();
+}
+
+function editSystemPrompt(textarea) {
+  const profile = textarea.dataset.systemPrompt;
+  const drafts = promptEdits(studio.customSystemPrompts);
+  drafts.delete(profile);
+  if (textarea.closest("[data-settings-view]")) {
+    if (textarea.value !== savedSystemPrompt(profile)) drafts.set(profile, textarea.value);
+    updateSystemPromptState(textarea);
+  } else {
+    // Music and the inline Image editor retain their immediate-save behavior.
+    commitSystemPrompt(textarea);
+  }
+}
+
+function commitSystemPrompt(textarea) {
+  if (!textarea || textarea.disabled) return;
+  const profile = textarea.dataset.systemPrompt;
+  const overrides = studio.customSystemPrompts;
+  const previous = overrides[profile];
+  if (textarea.value === studio.systemPromptDefaults[profile]?.replace(/\r\n?/g, "\n")) delete overrides[profile];
+  else overrides[profile] = textarea.value;
+  try {
+    saveCustomSystemPrompts(localStorage, overrides);
+  } catch (error) {
+    if (previous === undefined) delete overrides[profile];
+    else overrides[profile] = previous;
+    showToast("System Prompt not saved", error.message);
+    return;
+  }
+  promptEdits(overrides).delete(profile);
+  updateSystemPromptState(textarea);
 }
 
 function syncMusicSystemPromptSummary() {
@@ -269,11 +333,12 @@ async function syncSystemPromptEditor(profile) {
   if (!textarea) return;
   const status = studio.root.querySelector(`[data-system-prompt-status="${profile}"]`);
   const summaryStatus = studio.root.querySelector(`[data-system-prompt-summary-status="${profile}"]`);
-  const reset = studio.root.querySelector(`[data-system-prompt-reset="${profile}"]`);
-  const count = studio.root.querySelector(`[data-system-prompt-count="${profile}"]`);
   const requestMode = { music3_lyrics: "Music3Lyrics", music3: "Music3", image: "H3Image", reference: "Reference" }[profile] || "T2VA";
   textarea.disabled = true;
   if (!studio.systemPromptDefaults[profile]) {
+    // Initialization, opening Settings and changing profiles may overlap.
+    if (loadingPrompts.has(profile)) return;
+    loadingPrompts.add(profile);
     try {
       const result = await getSystemPrompt(requestMode);
       studio.systemPromptDefaults[result.profile] = result.system_prompt;
@@ -283,17 +348,15 @@ async function syncSystemPromptEditor(profile) {
       if (summaryStatus) summaryStatus.textContent = "Unavailable";
       showToast(error.code || "System Prompt unavailable", error.message, error.details);
       return;
+    } finally {
+      loadingPrompts.delete(profile);
     }
   }
-  const custom = Object.hasOwn(studio.customSystemPrompts, profile);
-  textarea.value = custom ? studio.customSystemPrompts[profile] : studio.systemPromptDefaults[profile];
+  const draft = textarea.closest("[data-settings-view]") ? promptEdits(studio.customSystemPrompts).get(profile) : undefined;
+  const value = draft ?? savedSystemPrompt(profile);
+  if (textarea.value !== value) textarea.value = value;
   textarea.disabled = false;
-  if (status) status.textContent = custom ? "Custom" : "Default";
-  if (summaryStatus) summaryStatus.textContent = custom ? "Custom" : "Default";
-  reset.hidden = !custom;
-  count.textContent = `${textarea.value.length.toLocaleString()} / 8,000`;
-  resizeSystemPromptEditor(textarea);
-  syncMusicSystemPromptSummary();
+  updateSystemPromptState(textarea);
 }
 
 function syncSystemPromptEditors() {
@@ -308,7 +371,7 @@ function syncSystemPromptEditors() {
 
 function setSystemPromptProfile(profile) {
   if (!studio) return;
-  studio.settingsPromptProfile = ["reference", "image"].includes(profile) ? profile : "standard";
+  studio.settingsPromptProfile = profile === "image" ? "image" : profile === "reference" ? "reference" : "standard";
   studio.root.querySelectorAll("[data-system-prompt-profile]").forEach((button) => {
     const selected = button.dataset.systemPromptProfile === studio.settingsPromptProfile;
     button.classList.toggle("is-selected", selected);
@@ -320,10 +383,24 @@ function setSystemPromptProfile(profile) {
   syncSystemPromptEditor(studio.settingsPromptProfile);
 }
 
-function setSystemPromptEditorOpen(open) {
-  if (!studio) return;
-  studio.root.querySelector("[data-system-prompt-overview]").hidden = open;
-  studio.root.querySelector("[data-system-prompt-editor]").hidden = !open;
+function visitSettings(page) {
+  closeRuntimeMenus();
+  setOtherModelsPopover(false);
+  studio.root.querySelector("[data-settings-scroll]").scrollTop = 0;
+  if (["prompts", "preferences", "storage"].includes(page)) {
+    studio.settingsPane = page;
+    syncSettingsNavigation(studio);
+    syncOllamaAutoDetection();
+    if (page === "prompts") setSystemPromptProfile(studio.settingsPromptProfile);
+    return;
+  }
+  studio.settingsPane = null;
+  if (page !== studio.settingsProvider || page !== settingsProviderFor(studio.selectedModel)) {
+    selectSettingsProvider(page);
+  } else {
+    syncSettingsNavigation(studio);
+    syncOllamaAutoDetection();
+  }
 }
 
 function renderPromptHighlights() {
@@ -383,12 +460,24 @@ function injectStyles() {
 
 function icon(name, size = 16) {
   const paths = {
-    spark: '<path d="M12 2l1.25 3.75L17 7l-3.75 1.25L12 12l-1.25-3.75L7 7l3.75-1.25L12 2Z"/><path d="M5 12l.8 2.2L8 15l-2.2.8L5 18l-.8-2.2L2 15l2.2-.8L5 12Z"/>',
+    prompts: '<path d="M14 3H6Q4 3 4 5V19Q4 21 6 21H18Q20 21 20 19V9L14 3M14 3V9H20M8 12H16M8 16H13"/>',
+    preferences: '<path d="M3 7H6M10 7H21M6 7A2 2 0 1 0 10 7A2 2 0 1 0 6 7M3 17H14M18 17H21M14 17A2 2 0 1 0 18 17A2 2 0 1 0 14 17"/>',
+    storage: '<path d="M3 14L5 5Q5.5 3.5 7 3.5H17Q19 3.5 19 5L21 14M6 13H18Q21 13 21 16V18Q21 21 18 21H6Q3 21 3 18V16Q3 13 6 13M7 17H7.1M11 17H11.1"/>',
+    swap: '<path d="M7 9L12 4L17 9M7 15L12 20L17 15"/>',
+    layers: '<path d="M2 7L12 2L22 7L12 12L2 7M2 12L12 17L22 12M2 17L12 22L22 17"/>',
+    pulse: '<path d="M2 12H7L10 4L14 20L17 12H22"/>',
+    scan: '<path d="M4 8V5Q4 3 6 3H9M15 3H18Q20 3 20 5V8M4 16V19Q4 21 6 21H9M15 21H18Q20 21 20 19V16M2 12H22"/>',
+    back: '<path d="M20 12H4M11 5L4 12L11 19"/>',
+    generate: '<path d="M4 12h16m-7-7 7 7-7 7"/>',
+    addMedia: '<path d="M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m12-6v4a2 2 0 0 1-2 2h-4M8 12h8m-4-4v8"/>',
+    write: '<path d="M4 20l4.25-1.1L20 7.15a2.1 2.1 0 0 0 0-3L19.85 4a2.1 2.1 0 0 0-3 0L5.1 15.75 4 20Zm10-13 3 3M13 20h7"/>',
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    clearText: '<path d="M3 6h18m-12 0V3h6v3m-10 0 1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7m4-7v7"/>',
     image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 15-4-4L5 20"/>',
     video: '<rect x="3" y="5" width="14" height="14" rx="2"/><path d="m17 10 4-2v8l-4-2v-4Z"/>',
     audio: '<path d="M4 12h2m2-4v8m4-12v16m4-13v10m4-7v4"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    restorePrompt: '<path d="M8 4 3 9l5 5M3 9h11a6 6 0 0 1 0 12h-2"/>',
     chevron: '<path d="m9 18 6-6-6-6"/>',
     copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
     play: '<path d="m9 7 8 5-8 5V7Z" fill="currentColor" stroke="none"/>',
@@ -408,12 +497,12 @@ function icon(name, size = 16) {
   return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" style="--h3ps-icon-size:${size}px" aria-hidden="true">${paths[name] || paths.info}</svg>`;
 }
 
-function renderAsset(asset, index) {
-  const destructiveDisabled = studio.requestBusy ? "disabled" : "";
-  const tagDisabled = studio.requestBusy ? "disabled" : "";
-  const draggable = studio.requestBusy ? "false" : "true";
+function renderAsset(asset, index, busy) {
+  const destructiveDisabled = busy ? "disabled" : "";
+  const tagDisabled = busy ? "disabled" : "";
+  const draggable = busy ? "false" : "true";
   const visual = asset.status === "missing" ? `<span class="h3ps-book-missing">Missing · Replace</span>` : asset.type === "audio"
-    ? `<div class="h3ps-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>`
+    ? audioWave()
     : asset.preview_url
       ? `<span class="h3ps-thumb-backdrop" style="background-image:url('${asset.preview_url}')"></span><img class="h3ps-real-thumb" src="${asset.preview_url}" alt="">`
       : `<div class="h3ps-thumb-art h3ps-tone-${asset.tone || "blue"}"><span></span></div>`;
@@ -463,7 +552,8 @@ function syncComposerControl(mode = studio.mode) {
 
 async function addComposedPicture({ blob, width, height, mimeType, filename, sources }) {
   const file = new File([blob], filename, { type: mimeType });
-  const result = await uploadMedia(studio.sessionId, "Reference", [file]);
+  const action = () => uploadMedia(studio.sessionId, "Reference", [file]);
+  const result = await action();
   studio.sessionId = result.session_id;
   studio.assets = [...studio.assets, ...result.assets];
   studio.mediaFilter = studio.mediaFilter === "image" ? "image" : "all";
@@ -492,12 +582,25 @@ function notifyMediaCompatibility() {
   const messages=[];
   if(pending.length)messages.push("Trim the video source to 2–15 seconds and Apply to use it as a reference.");
   if(total>15)messages.push("Reference videos exceed 15 seconds in total. Prompt generation is still available; check H3 compatibility.");
-  if(messages.length)showToast("Reference media",messages.join(" "),null,null,{dismissOnWorkspaceClick:true});
+  if (!messages.length) {
+    hideToast("media-compatibility");
+    return;
+  }
+  const asset = pending[0];
+  const action = asset && !studio.requestBusy ? { label:"Open editor", onClick() {
+    const source = studio.assets.find(item => item.id === asset.id && item.status === "needs_edit");
+    if (source && !studio.requestBusy) {
+      const trigger = Array.from(studio.root.querySelectorAll("[data-asset-index]")).find(el => el.dataset.assetId === source.id);
+      studio.mediaEditor.open(source, trigger || studio.root.querySelector("[data-actions-menu-toggle]"));
+    }
+  } } : null;
+  showToast(asset ? "Trim the video" : "Reference media", messages.join(" "), null, action,
+    {sticky:true, tone:"warning", owner:"media-compatibility"});
 }
 
-function assetGrid(assets, visibleAssets, isReference, canAdd, addLabel) {
-  return `<div class="h3ps-assets ${isReference ? "is-reference" : ""}">${visibleAssets.map((asset) => renderAsset(asset, assets.indexOf(asset))).join("")}
-        ${canAdd ? `<button class="${assets.length ? "h3ps-add-asset" : "h3ps-empty-drop"}" type="button" data-add-media ${studio.requestBusy ? "disabled" : ""}>${icon("plus", 18)}<span>${addLabel}</span><small>Drop files here</small></button>` : ""}
+function assetGrid(assets, visibleAssets, isReference, canAdd, addLabel, busy = studio?.requestBusy) {
+  return `<div class="h3ps-assets ${isReference ? "is-reference" : ""}">${visibleAssets.map((asset) => renderAsset(asset, assets.indexOf(asset), busy)).join("")}
+        ${canAdd ? `<button class="${assets.length ? "h3ps-add-asset" : "h3ps-empty-drop"}" type="button" data-add-media ${busy ? "disabled" : ""}>${icon("addMedia", 18)}<span>${addLabel}</span><small>Drop files here</small></button>` : ""}
       </div>`;
 }
 
@@ -549,7 +652,7 @@ function renderMedia(mode) {
   if (mode === "T2VA") {
     media.innerHTML = `
       <div class="h3ps-empty-drop is-static">
-        <span class="h3ps-empty-icon">${icon("spark", 20)}</span>
+        <span class="h3ps-empty-icon">${icon("write", 20)}</span>
         <strong>Start from a text description</strong>
         <small>T2VA does not use reference media</small>
       </div>`;
@@ -616,7 +719,9 @@ function insertSelectedReference(reference, assetId) {
   if (studio.sequence?.insert(assetId)) return;
   if (studio.mode === "Music3") return;
   const fallback = studio.mode === "H3Image" ? currentBriefTextarea() : studio.root.querySelector("[data-output]");
-  const target = referenceInsertTarget?.editor?.isConnected ? referenceInsertTarget : { editor: fallback, caret: fallback.selectionStart };
+  const editor = referenceInsertTarget?.editor?.isConnected ? referenceInsertTarget.editor : fallback;
+  const target = editor.readOnly ? { editor: currentBriefTextarea(), caret: currentBriefTextarea().selectionStart }
+    : editor === referenceInsertTarget?.editor ? referenceInsertTarget : { editor, caret: editor.selectionStart };
   target.editor.setSelectionRange(target.caret, target.caret);
   if (insertReferenceAtCaret(target.editor, reference, target.caret)) {
     rememberReferenceInsertTarget(target.editor);
@@ -694,7 +799,8 @@ function bindMediaActions(mode, media = studio.root.querySelector("[data-h3ps-me
     button.addEventListener("click", async (event) => {
       event.stopPropagation();
       try {
-        const result = await removeMedia(studio.sessionId, button.dataset.removeAsset);
+        const action = () => removeMedia(studio.sessionId, button.dataset.removeAsset);
+        const result = await action();
         acceptMediaAssets(result.assets);
         renderMedia(studio.mode);
       } catch (error) {
@@ -767,7 +873,8 @@ function bindMediaActions(mode, media = studio.root.querySelector("[data-h3ps-me
       const modeAssets = studio.assets.filter((asset) => asset.mode === mode);
       const reorderedAssets = moveOntoTarget(modeAssets, sourceId, targetId);
       try {
-        const result = await reorderMedia(studio.sessionId, mode, reorderedAssets.map((asset) => asset.id));
+        const action = () => reorderMedia(studio.sessionId, mode, reorderedAssets.map((asset) => asset.id));
+        const result = await action();
         acceptMediaAssets(result.assets);
         renderMedia(studio.mode);
       } catch (error) {
@@ -801,12 +908,16 @@ async function uploadFiles(mode, files, replaceAssetId = null) {
     showToast("Image limit reached", mode === "H3Image" ? "Use up to 16 images. Remove a picture or select fewer files." : "Use Replace on the existing image.");
     return;
   }
-  showToast("Processing media", mode === "H3Image" ? "Preparing image preview…" : "Creating previews and the ordered contact sheet…");
+  const upload = Symbol("upload");
+  const message = mode === "H3Image" ? "Preparing image preview…" : "Preparing previews and the ordered contact sheet…";
+  showToast("Processing media", message, null, null, {owner:upload, sticky:true, tone:"loading"});
+  const session = studio.sessionId;
   const previousAssets = [...studio.assets];
   try {
-    const result = await uploadMedia(studio.sessionId, mode, files, replaceAssetId);
+    const action = () => uploadMedia(studio.sessionId, mode, files, replaceAssetId);
+    const result = await action();
+    if (studio.sessionId !== session) return;
     studio.sessionId = result.session_id;
-    hideToast();
     if (replaceAssetId) acceptMediaAssets(result.assets);
     else studio.assets = [...studio.assets, ...result.assets];
     if (audioWasAdded(previousAssets, studio.assets)) {
@@ -820,16 +931,40 @@ async function uploadFiles(mode, files, replaceAssetId = null) {
     }
     renderMedia(studio.mode);
   } catch (error) {
+    if (studio.sessionId !== session || error.name === "AbortError") return;
     renderMedia(studio.mode);
-    showToast(error.code || "Upload failed", error.message, error.details);
+    showToast(error.code || "Upload failed", error.message, error.details, null, {tone:"error"});
+  } finally {
+    hideToast(upload);
   }
+}
+
+// The single bottom notice is outside the scrolling editor. An asynchronous
+// operation can clear its own notice, but never a newer one (e.g. a failed save).
+function bindToast(toast) {
+  const update = () => studio.toastClock?.hold(
+    toast.matches(":hover, :focus-within") || toast.querySelector("details").open,
+  );
+  toast.addEventListener("pointerenter", update);
+  toast.addEventListener("pointerleave", update);
+  toast.addEventListener("focusin", event => {
+    if (!toast.contains(event.relatedTarget)) studio.toastReturnFocus = event.relatedTarget;
+    update();
+  });
+  toast.addEventListener("focusout", () => queueMicrotask(update));
+  toast.querySelector("details").addEventListener("toggle", update);
+  toast.querySelector("[data-toast-dismiss]").onclick = () => hideToast();
 }
 
 function showToast(title, message, details = null, action = null, options = {}) {
   const toast = studio.root.querySelector("[data-h3ps-toast]");
+  if (options.passive && toast.classList.contains("is-visible")) return;
+  studio.toastClock?.stop();
+  studio.toastClock = null;
+  studio.toastOwner = options.owner;
   const durationMs = Number.isFinite(options.durationMs) ? options.durationMs : null;
   const dismissOnWorkspaceClick = options.dismissOnWorkspaceClick === true
-    || (details != null && durationMs == null);
+    || (!options.sticky && details != null && durationMs == null);
   const dismissGeneration = (studio.toastDismissGeneration || 0) + 1;
   studio.toastDismissGeneration = dismissGeneration;
   studio.toastDismissOnWorkspaceClick = false;
@@ -841,27 +976,81 @@ function showToast(title, message, details = null, action = null, options = {}) 
       studio.toastDismissOnWorkspaceClick = dismissOnWorkspaceClick;
     }
   }, 0);
+  toast.dataset.tone = options.tone || (details != null ? "warning" : "neutral");
   toast.querySelector("[data-toast-title]").textContent = title;
-  toast.querySelector("[data-toast-message]").textContent = message;
+  toast.querySelector("[data-toast-message]").textContent = message || "";
   const technical = toast.querySelector("[data-toast-details]");
   technical.hidden = details == null;
   technical.open = false;
   technical.querySelector("pre").textContent = details == null ? "" : typeof details === "string" ? details : JSON.stringify(details, null, 2);
   toast.classList.toggle("has-details", details != null);
+  toast.classList.toggle("is-tab-undo", options.tabClosed === true);
   const actionButton = toast.querySelector("[data-toast-action]");
   actionButton.hidden = !action;
   actionButton.textContent = action?.label || "";
-  actionButton.onclick = action ? () => { action.onClick(); hideToast(); } : null;
+  // Close first: synchronous actions may immediately show another message.
+  actionButton.onclick = action ? () => { hideToast(); action.onClick(); } : null;
   toast.classList.toggle("has-action", Boolean(action));
-  toast.classList.toggle("is-persistent", dismissOnWorkspaceClick);
+  toast.classList.toggle("is-persistent", dismissOnWorkspaceClick || !!options.sticky);
+  toast.inert = false;
   toast.classList.add("is-visible");
-  clearTimeout(studio.toastTimer);
-  if (durationMs != null || !dismissOnWorkspaceClick) {
-    studio.toastTimer = setTimeout(
-      hideToast,
-      durationMs ?? (action ? 12000 : details == null ? 2800 : 7000),
-    );
+  toast.scrollTop = 0;
+  if (options.sticky || (dismissOnWorkspaceClick && durationMs == null)) return;
+
+  const counter = options.tabClosed && toast.querySelector("[data-toast-clock]");
+  let remaining = durationMs ?? (action ? 12000 : 2800);
+  let deadline, tick, held = false;
+  function paint() {
+    counter.textContent = String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)));
   }
+  function start() {
+    deadline = Date.now() + remaining;
+    studio.toastTimer = setTimeout(() => {
+      if (studio.toastDismissGeneration === dismissGeneration) hideToast();
+    }, remaining);
+    if (counter) {
+      paint();
+      tick = setInterval(paint, 250);
+    }
+  }
+  function stop() {
+    clearTimeout(studio.toastTimer);
+    clearInterval(tick);
+    if (held) options.onHold?.(false, remaining);
+  }
+  studio.toastClock = {
+    stop,
+    hold(pause) {
+      if (pause === held) return;
+      if (pause) {
+        remaining = Math.max(0, deadline - Date.now());
+        clearTimeout(studio.toastTimer);
+        clearInterval(tick);
+      } else start();
+      held = pause;
+      options.onHold?.(held, remaining);
+    },
+  };
+  start();
+  studio.toastClock.hold(toast.matches(":hover, :focus-within"));
+}
+
+function hideToast(owner) {
+  if (!studio || (owner !== undefined && owner !== studio.toastOwner)) return;
+  studio.toastClock?.stop();
+  studio.toastClock = null;
+  studio.toastOwner = null;
+  studio.toastDismissOnWorkspaceClick = false;
+  const toast = studio.root.querySelector("[data-h3ps-toast]");
+  const restore = toast.contains(document.activeElement);
+  const actionButton = toast.querySelector("[data-toast-action]");
+  actionButton.onclick = null;
+  actionButton.textContent = "";
+  actionButton.hidden = true;
+  toast.classList.remove("is-visible", "is-persistent", "has-action");
+  toast.inert = true;
+  if (restore && !focusAvailableControl(studio.toastReturnFocus)) focusAvailableControl(studio.root.querySelector(".h3ps-modal"));
+  studio.toastReturnFocus = null;
 }
 
 function defaultModeDraft(mode) {
@@ -886,13 +1075,29 @@ function currentBriefTextarea() {
   return studio.root.querySelector(studio.mode === "Music3" ? "[data-music-brief]" : "[data-video-brief]");
 }
 
-async function copyPromptText(text, music = false) {
+async function copyPromptText(text, kind = "prompt", button = studio.root.querySelector("[data-copy]")) {
+  const field = kind === "sequence" ? null : studio.root.querySelector("[data-output]");
   try {
     await navigator.clipboard.writeText(text);
-    showToast(music ? "Caption copied" : "Prompt copied", music ? "The generated Music 3 caption is on your clipboard." : "The generated H3 prompt is on your clipboard.");
   } catch (error) {
-    showToast("Copy failed", "Clipboard access was denied.", error.message);
+    const canSelect = field?.value === text && field.getClientRects().length;
+    const action = canSelect ? { label:"Select text", onClick() {
+      if (field.value === text && focusAvailableControl(field)) field.select();
+    } } : null;
+    showToast("Copy failed", "Clipboard access was denied. You can still copy the text manually.",
+      error.message, action, {sticky:true, tone:"error", owner:"clipboard"});
+    return;
   }
+  hideToast("clipboard");
+  const feedback = button?.querySelector("[data-copy-feedback]");
+  if (!feedback) {
+    // Icon-only Sequence controls have no label to swap. Keep Undo and errors.
+    showToast("Copied", "Sequence text is on your clipboard.", null, null, {passive:true});
+    return;
+  }
+  clearTimeout(feedback.copyTimer);
+  feedback.textContent = "Copied";
+  feedback.copyTimer = setTimeout(() => { feedback.textContent = ""; }, 2800);
 }
 
 function setClearMenuOpen(open) {
@@ -934,7 +1139,8 @@ async function clearCurrentMedia({ includePrompts = false } = {}) {
   const sequence = studio.sequence?.active;
   const submitted = includePrompts ? currentDraftFields() : null;
   try {
-    const result = await clearMedia(studio.sessionId, mode);
+    const action = () => clearMedia(studio.sessionId, mode);
+    const result = await action();
     const current = includePrompts ? currentDraftFields() : null;
     const clearPrompts = includePrompts && workspace === draftKey(studio.mode) && sequence === studio.sequence?.active
       && current.brief === submitted.brief && current.prompt === submitted.prompt;
@@ -1004,6 +1210,7 @@ async function loadTextDraft(value) {
     if (value.kind !== "sequence") {
       const mode = value.content.mode;
       const profile = mode === "Reference" ? "reference" : mode === "H3Image" ? "image" : "standard";
+      promptEdits(studio.customSystemPrompts).delete(profile);
       if (value.content.instructions === null) delete studio.customSystemPrompts[profile];
       else studio.customSystemPrompts[profile] = value.content.instructions;
       saveCustomSystemPrompts(localStorage,studio.customSystemPrompts);
@@ -1022,6 +1229,8 @@ function updateBriefLayout() {
   const minimumHeight = compactHeight ? 80 : largeCanvas ? 125 : 105;
   const counter = brief.closest(".h3ps-brief").querySelector(".h3ps-char-count");
   counter.textContent = `${brief.value.length.toLocaleString()}${studio.mode === "Music3" ? " / 2,000" : " characters"}`;
+  const resize = studio.briefSizes?.get(brief);
+  if (resize) return resize();
   fitTextarea(brief, minimumHeight, 2);
   brief.style.overflowY = "hidden";
 }
@@ -1044,7 +1253,7 @@ function restoreModeDraft(mode) {
   if (mode === "Music3") studio.root.querySelector("[data-music-lyrics]").value = draft.lyrics || "";
   output.value = draft.prompt;
   studio.lastModelPrompt = draft.prompt;
-  studio.lastModelMeta = promptLengthMeta(draft.prompt);
+  studio.lastModelMeta = promptLengthMeta(studio.lastModelPrompt ?? draft.prompt);
   studio.refineRestore = null;
   studio.root.querySelector("[data-refine-restore]").hidden = true;
   studio.lyricsRestore = null;
@@ -1120,6 +1329,13 @@ function syncModeAvailability() {
   });
 }
 
+function validSingleDuration() {
+  if (studio.sequence?.active || ["H3Image","Music3"].includes(studio.mode) || studio.durationSeconds <= MAX_VIDEO_SECONDS) return true;
+  showToast("Choose a shorter clip","This draft still has "+studio.durationSeconds+" seconds. Set 1–"+MAX_VIDEO_SECONDS+" seconds, or use Sequence for longer videos.");
+  studio.root.querySelector("[data-duration-fix]")?.focus();
+  return false;
+}
+
 function generationModeIsAvailable() {
   if (studio.mode === "H3Image" && studio.assets.some(asset => asset.mode === "H3Image") && studio.selectedModel?.capabilities?.images === false) {
     showToast("Vision model required", "Select a prompt model that can see the attached photo, or remove the photo to write from text.");
@@ -1157,18 +1373,6 @@ function restoreDefaultDrafts(event) {
   restoreModeDraft(studio.mode);
   studio.book?.changed(true);
   showToast("Default drafts restored", "Other tabs, media and saved entries are unchanged.");
-}
-
-function hideToast() {
-  if (!studio) return;
-  clearTimeout(studio.toastTimer);
-  studio.toastDismissOnWorkspaceClick = false;
-  const toast = studio.root.querySelector("[data-h3ps-toast]");
-  const actionButton = toast.querySelector("[data-toast-action]");
-  actionButton.onclick = null;
-  actionButton.textContent = "";
-  actionButton.hidden = true;
-  toast.classList.remove("is-visible", "is-persistent", "has-action");
 }
 
 function thinkingFallbackMessage(result, outputLabel) {
@@ -1281,6 +1485,7 @@ async function prepareWriterVram(token, job) {
 }
 
 async function prepareWriterRequest(job) {
+  hideToast("generation");
   const token = (job?.auto ?? writerAutoVramApplies()) ? vramHandoffCoordinator.beginWriterAttempt() : null;
   if (!await inspectDirectRuntime(job?.model) || !writerAttemptIsCurrent(token) || job?.cancelled) return false;
   if (!await prepareWriterVram(token, job)) return false;
@@ -1292,6 +1497,7 @@ async function prepareWriterRequest(job) {
 function markActiveWriterRequest(job) {
   studio.writerActivity = (studio.writerActivity || 0) + 1;
   const model = job?.model || studio.selectedModel;
+  studio.root.querySelector("[data-ready-status]").textContent = "";
   studio.activeRequestFamily = model.family;
   studio.activeRequestModelId = model.family === "ollama" ? model.remote_model : model.id;
   studio.activeRequestOllamaHost = model.family === "ollama" ? (job?.ollamaHost ?? studio.ollamaHost) : null;
@@ -1453,7 +1659,7 @@ function showVramRetry(error, retry) {
   const action = !HOST_CAPABILITIES.comfyMemory || writerAutoVramApplies()
     ? null
     : { label: "Free ComfyUI VRAM & retry", onClick: () => releaseComfyVram({ retry, requiredFreeMb: error.details?.required_free_mb }) };
-  showToast("Not enough free VRAM", message, null, action);
+  showToast("Not enough free VRAM", message, null, action, {owner:"generation", tone:"error", sticky:true});
 }
 
 async function runLifecycleAction(event) {
@@ -1492,25 +1698,32 @@ async function runLifecycleAction(event) {
 }
 
 function generatedNotice(result, external, mode, refined = false) {
+  // Timing and speed are already in the editor. Keep the completion message
+  // with any cleanup or format warning instead of replacing it immediately.
+  const title = mode === "Music3" ? "Caption ready" : refined ? "Prompt rewritten" : "Prompt ready";
+  let note = "";
   if (result.thinking_fallback) {
-    showToast("Prompt completed", thinkingFallbackMessage(result, "final prompt"), null, null, { dismissOnWorkspaceClick: true });
+    note = thinkingFallbackMessage(result, "final prompt");
   } else if (result.format_repair_applied) {
     const repairDetail = result.format_repair_multimodal
       ? "the existing uploaded references were checked again and the prompt was corrected"
       : `${result.format_repair_method} corrected it without re-uploading media`;
-    showToast("Prompt generated", `The first draft failed ${result.format_repair_reason}; ${repairDetail}.`, null, null, { dismissOnWorkspaceClick: true });
+    note = `The first draft failed ${result.format_repair_reason}; ${repairDetail}.`;
   } else if (result.format_repair_failure) {
-    showToast("Prompt generated with a format warning", `The first draft failed ${result.format_repair_reason}; the safe repair was rejected because ${result.format_repair_failure}.`, null, null, { dismissOnWorkspaceClick: true });
+    note = `The first draft failed ${result.format_repair_reason}; the safe repair was rejected because ${result.format_repair_failure}.`;
+  }
+  if (result.lifecycle_warning) {
+    showToast("Model cleanup", [title + ".", result.lifecycle_warning, note].filter(Boolean).join(" "),
+      null, null, {tone:"warning", sticky:true, owner:"generation"});
+  } else if (note) {
+    showToast(title, note, null, null, {tone:"warning", dismissOnWorkspaceClick: true});
   } else {
-    const details = [
-      `${result.total_seconds.toFixed(1)}s`,
-      Number.isFinite(result.tokens_per_second) ? `${result.tokens_per_second.toFixed(1)} tok/s` : null,
-      result.api_provider ? "Reasoning provider managed" : external ? null : `Thinking ${result.thinking ? "on" : "off"}`,
-    ];
-    showToast(mode === "Music3" ? "Caption generated" : refined ? "Prompt rewritten" : "Prompt generated", details.filter(Boolean).join(" · "));
+    // Successful completion needs a live announcement, not a second banner.
+    const reasoning = result.api_provider ? "Reasoning provider managed" : external ? null : `Thinking ${result.thinking ? "on" : "off"}`;
+    studio.root.querySelector("[data-ready-status]").textContent =
+      [title, `${result.total_seconds.toFixed(1)}s`, reasoning].filter(Boolean).join(" · ");
   }
   studio.desktopNotifications.notify("Generation finished. Your prompt is ready.");
-  if (result.lifecycle_warning) showToast("Model cleanup", result.lifecycle_warning, null, null, {dismissOnWorkspaceClick:true});
 }
 
 function generationError(error, retry) {
@@ -1535,6 +1748,7 @@ function generationError(error, retry) {
         syncRuntimeSummary();
         syncThinkingAvailability();
       } },
+      {owner:"generation", tone:"warning", sticky:true},
     );
   } else {
     showToast(error.code || "Generation failed", error.message, error.details);
@@ -1547,6 +1761,7 @@ function workInference() {
   return {
     memory:HOST_CAPABILITIES.comfyMemory, lifecycle:syncLifecycleActions, meta:formatGenerationMeta, cancel,
     build(type) {
+      if (!validSingleDuration()) return;
       const model = studio.selectedModel;
       if (!model) return showToast("No prompt model selected", "Choose a local model, connect llama.cpp, or configure an API provider.");
       if (!model.runtime_ready) return showToast("Model setup is incomplete", model.setup_message || "Check model settings.");
@@ -1581,11 +1796,16 @@ function workInference() {
     notice(job,result,applied) {
       if (applied) generatedNotice(result,job.model.family === "external",job.entry.mode,job.entry.type === "refine");
       else {
-        showToast("New result in History", job.entry.name + " was edited. Your changes are untouched.");
+        const history = studio.book.historyView;
+        const action = history?.canReveal(job.entry) ? {label:"Open History", onClick:() => history.reveal(job.entry)} : null;
+        const note = job.entry.name + " changed during generation. Your edits are intact.";
+        showToast("New result in History", [note, result.lifecycle_warning].filter(Boolean).join(" "), null, action,
+          {sticky:true, tone:result.lifecycle_warning ? "warning" : "neutral"});
         studio.desktopNotifications.notify("Generation finished. The result is in History.");
       }
     },
     error(job,error) {
+      if (error.code === "WRITE_FAILED") return; // Workspace already shows Retry.
       const sameWork = () => studio.book.queue.owns(job);
       if (sameWork()) generationError(error,() => sameWork() && studio.book.queue.submit(job.entry.type));
       else showToast("Request failed · " + job.entry.name, error.message, error.details);
@@ -1601,6 +1821,7 @@ async function startGenerationPreview() {
     await cancel();
     return;
   }
+  if (!validSingleDuration()) return;
   if (!studio.selectedModel) {
     showToast("No prompt model selected", "Choose a local model, connect llama.cpp, or configure an API provider.");
     return;
@@ -1613,7 +1834,9 @@ async function startGenerationPreview() {
   const workspace = draftKey(studio.mode);
   const output = studio.root.querySelector("[data-output]");
   const originalPrompt = output.value;
+  const session = studio.sessionId, brief = currentBriefTextarea().value;
   if (!await prepareWriterRequest()) return;
+  if (session !== studio.sessionId || currentBriefTextarea().value !== brief) return;
   const modelName = studio.selectedModel.name.split("/").pop();
   const external = studio.selectedModel.family === "external";
   const apiProvider = studio.selectedModel.family === "api";
@@ -1637,6 +1860,10 @@ async function startGenerationPreview() {
       lyrics: studio.mode === "Music3" ? studio.root.querySelector("[data-music-lyrics]").value : "",
       seed: newGenerationSeed(),
     })));
+    if (session !== studio.sessionId || currentBriefTextarea().value !== brief) {
+      showToast("Prompt kept", "The brief or Writer session changed during generation.");
+      return;
+    }
     if (draftKey(studio.mode) !== workspace || output.value !== originalPrompt) {
       showToast("Prompt kept", "The workspace or prompt changed during generation.");
       return;
@@ -1727,27 +1954,32 @@ function renderModelScanDetails() {
 function renderModelSetup() {
   const directory = studio.modelDirectory || "ComfyUI/models/LLM/";
   return `
-    <div class="h3ps-model-setup h3ps-direct-model-empty">
-      <strong>No compatible local model found</strong>
-      <p>Open the two verified Hugging Face pages, download both files, then place them in:</p>
-      <button type="button" class="h3ps-model-path" data-copy-model-path><code>${escapeHtml(directory)}</code>${icon("copy", 13)}</button>
-      <p>Keep compatible model GGUFs and their vision projector together. One projector can serve several quant files from the same model family.</p>
+    <div class="h3ps-settings-message">
+      ${setupArt("folder")}
+      <div><strong>Add a GGUF model</strong>
+        <p>Place the model in the folder below, then select Refresh. For image or video references, add a matching vision projector beside it.</p>
+        <button type="button" class="h3ps-model-path" data-copy-model-path title="Copy model folder"><code>${escapeHtml(directory)}</code>${icon("copy", 15)}</button>
+      </div>
     </div>`;
 }
 
 function directRuntimeActionCommand() {
   const actions = studio.ggufRuntimeDiagnostics?.actions || {};
   const onboarding = studio.ggufRuntimeDiagnostics?.onboarding || {};
-  return typeof actions.install_or_upgrade_command === "string"
-    ? actions.install_or_upgrade_command
-    : typeof onboarding.install_command === "string"
-      ? onboarding.install_command
-      : "";
+  if (actions.tested_environment === true && typeof actions.install_or_upgrade_command === "string") {
+    return actions.install_or_upgrade_command;
+  }
+  return onboarding.tested_environment === true && typeof onboarding.install_command === "string"
+    ? onboarding.install_command
+    : "";
 }
 
 function renderDirectRuntimeCommand(command, action = "installation") {
   if (!command) return "";
-  return `<div class="h3ps-direct-runtime-command"><code>${escapeHtml(command)}</code><button type="button" data-copy-direct-runtime-command="${escapeHtml(command)}" title="Copy ${escapeHtml(action)} command" aria-label="Copy ${escapeHtml(action)} command">${icon("copy", 13)}</button></div><small>Close ComfyUI, run this from your ComfyUI Portable folder containing <code>python_embeded</code>, then restart ComfyUI.</small>`;
+  return `<p>Windows Portable · NVIDIA · PyTorch CUDA 13.x</p>
+    <p>Close ComfyUI. Open PowerShell in your ComfyUI Portable folder containing <code>python_embeded</code>. Run this command:</p>
+    <div class="h3ps-direct-runtime-command"><code>${escapeHtml(command)}</code><button type="button" data-copy-direct-runtime-command="${escapeHtml(command)}" aria-label="Copy ${escapeHtml(action)} command">${icon("copy", 14)} Copy</button></div>
+    <p>Restart ComfyUI, then check Settings › Direct GGUF.</p>`;
 }
 
 function renderDirectRuntimeStatus() {
@@ -1762,8 +1994,8 @@ function renderDirectRuntimeStatus() {
   if (onboarding.state === "missing") {
     const command = directRuntimeActionCommand();
     return `<section class="h3ps-direct-runtime-state is-missing">
-      <header><span><small>Runtime</small><strong>llama-cpp-python is not installed.</strong></span></header>
-      <p>Direct GGUF needs an additional native runtime. Ollama and API providers work without it.</p>
+      <header>${icon("memory",21)}<strong>Install llama-cpp-python</strong></header>
+      ${command ? "" : `<p>llama-cpp-python is not installed. Use the installation guide for a wheel matching your Python environment and GPU. Install it in the Python that runs ComfyUI, then restart ComfyUI. Ollama and API providers work without it.</p>`}
       ${renderDirectRuntimeCommand(command)}
       <div class="h3ps-direct-runtime-links"><a href="${INSTALLATION_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Installation guide ↗</a><a href="${TROUBLESHOOTING_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Troubleshooting guide ↗</a></div>
     </section>`;
@@ -1866,7 +2098,7 @@ async function inspectDirectRuntime(model = studio.selectedModel) {
 function renderOtherModelsTrigger() {
   return `
     <button class="h3ps-other-models-trigger" type="button" data-other-models-toggle aria-expanded="false">
-      <span><strong>Browse verified models</strong><small>Model and projector download pairs</small></span>${icon("chevron", 14)}
+      ${icon("layers",16)} Browse verified models
     </button>`;
 }
 
@@ -1912,22 +2144,15 @@ function ollamaModelForSettings() {
 }
 
 function ollamaHostControlMarkup(hostValue = studio.ollamaHost) {
-  const custom = studio.ollamaHost !== DEFAULT_OLLAMA_HOST;
+  const custom = !isLocalOllamaHost(studio.ollamaHost);
   return `<details class="h3ps-ollama-host-settings" data-ollama-host-settings ${studio.ollamaHostSettingsOpen ? "open" : ""}>
-    <summary>${custom ? `Remote host · ${escapeHtml(studio.ollamaHost)}` : "Use Ollama on another computer"}</summary>
+    <summary>${custom ? "Remote host" : "Local host"} · <code>${escapeHtml(studio.ollamaHost)}</code><span>${icon("write",14)} Change host</span></summary>
     <form data-ollama-host-form>
       <label><span>Host URL</span><input name="host" type="url" value="${escapeHtml(hostValue)}" placeholder="${DEFAULT_OLLAMA_HOST}" required></label>
       <button type="submit">Apply</button>
     </form>
     <small>Keep the default URL for Ollama on this computer. Remote hosts must allow connections from this machine.</small>
   </details>`;
-}
-
-function ollamaJourneyMarkup(step) {
-  const steps = [["service", "Ollama"], ["model", "Prompt model"], ["ready", "Ready"]];
-  const current = steps.findIndex(([name]) => name === step);
-  return `<ol class="h3ps-ollama-journey">${steps.map(([name, label], index) => `
-    <li class="${index < current ? "is-complete" : index === current ? "is-current" : ""}"><span>${index + 1}</span><em>${label}</em></li>`).join("")}</ol>`;
 }
 
 function ollamaDetectedTier() {
@@ -1938,76 +2163,76 @@ function ollamaDetectedTier() {
 
 function renderOllamaModelTiers(status) {
   const tiers = Array.isArray(status.model_tiers) ? status.model_tiers : [];
-  const detected = ollamaDetectedTier();
-  return `<div class="h3ps-ollama-tier-list">${tiers.map((tier) => {
-    const vramTiers = Array.isArray(tier.vram_tiers) ? tier.vram_tiers : [];
-    const isDetected = detected === "under-8" ? vramTiers.length === 0 : vramTiers.includes(detected);
-    const command = `ollama pull ${tier.model}`;
-    return `<div class="h3ps-ollama-tier-row ${isDetected ? "is-detected" : ""}">
-      <span class="h3ps-ollama-tier-vram">${escapeHtml(tier.label)}</span>
-      <code>${escapeHtml(command)}</code>
-      ${isDetected ? "<em>Detected</em>" : "<span></span>"}
-      <button type="button" data-copy-ollama-command="${escapeHtml(command)}" title="Copy ${escapeHtml(command)}" aria-label="Copy ${escapeHtml(command)}">${icon("copy", 13)}</button>
-    </div>`;
-  }).join("")}</div>`;
+  if (!tiers.length) return "";
+  const detected = isLocalOllamaHost(studio.ollamaHost) ? ollamaDetectedTier() : null;
+  const fits = tier => detected === "under-8" ? !tier.vram_tiers?.length : detected && tier.vram_tiers?.includes(detected);
+  const current = tiers.find(tier => tier.model === studio.ollamaTier) || tiers.find(fits) || tiers[0];
+  const command = `ollama pull ${current.model}`;
+  return `<div class="h3ps-ollama-tier">
+    <label>Choose a model for your GPU<select data-ollama-tier>${tiers.map(tier =>
+      `<option value="${escapeHtml(tier.model)}" ${tier === current ? "selected" : ""}>${escapeHtml(tier.model)} · ${escapeHtml(tier.label)}${fits(tier) ? " (Detected)" : ""}</option>`
+    ).join("")}</select></label>
+    <div class="h3ps-direct-runtime-command"><code>${escapeHtml(command)}</code><button type="button" data-copy-ollama-command="${escapeHtml(command)}" aria-label="Copy ${escapeHtml(command)}">${icon("copy", 14)} Copy</button></div>
+    <p>Run the command in Terminal or PowerShell${isLocalOllamaHost(studio.ollamaHost) ? "" : " on the Ollama host"}. Refresh when the download finishes.</p>
+    <details class="h3ps-ollama-storage-help" data-ollama-storage-help ${studio.ollamaStorageHelpOpen ? "open" : ""}><summary>Need models on another drive?</summary>
+      <p>Ollama manages one global model store. Set <code>OLLAMA_MODELS</code> before pulling a model, then restart Ollama. <a href="https://docs.ollama.com/windows#changing-model-location" target="_blank" rel="noopener noreferrer">Official instructions ↗</a></p>
+    </details>
+  </div>`;
 }
 
 function renderOllamaProviderControl(hostValue) {
   const status = studio.ollamaStatus;
-  const hostControl = ollamaHostControlMarkup(hostValue);
-  const remoteHost = studio.ollamaHost !== DEFAULT_OLLAMA_HOST;
-  const serviceLabel = remoteHost ? "Remote service" : "Local service";
-  if (!status) {
-    return `<header class="h3ps-settings-section-heading"><span><small>${serviceLabel}</small><strong>Ollama</strong></span></header>
-      ${ollamaJourneyMarkup("service")}<div class="h3ps-ollama-state"><span class="h3ps-spinner"></span><span class="h3ps-ollama-state-copy"><strong>Checking Ollama…</strong><p>${remoteHost ? "Looking for the selected service and installed models." : "Looking for the local service and installed models."}</p></span></div>${hostControl}`;
-  }
-  const ready = status.state === "ready";
-  const refresh = ready ? `<button type="button" data-ollama-refresh>${icon("refresh", 13)} Refresh</button>` : "";
-  const header = `<header class="h3ps-settings-section-heading"><span><small>${serviceLabel}</small><strong>Ollama</strong></span>${refresh}</header>`;
-  if (status.state === "not_installed") {
-    return `${header}${ollamaJourneyMarkup("service")}<div class="h3ps-ollama-state">
-      <span class="h3ps-ollama-state-icon">1</span><span class="h3ps-ollama-state-copy"><strong>Get Ollama</strong>
-      <p>Install the official Ollama app, open it once, then return here. This page will detect it automatically.</p></span>
-      <a class="h3ps-ollama-primary" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Official download ↗</a>
-    </div>${hostControl}`;
-  }
-  if (status.state === "not_running") {
-    return `${header}${ollamaJourneyMarkup("service")}<div class="h3ps-ollama-state">
-      <span class="h3ps-ollama-state-icon">1</span><span class="h3ps-ollama-state-copy"><strong>Start Ollama</strong>
-      <p>${remoteHost ? `The Ollama service at ${escapeHtml(studio.ollamaHost)} is not responding.` : "Ollama is installed, but its local service is not responding. Open the Ollama app; this page checks automatically."}</p></span>
-      <button class="h3ps-ollama-primary" type="button" data-ollama-refresh>Check now</button>
-    </div>${hostControl}`;
-  }
-  if (status.state === "error") {
-    return `${header}${ollamaJourneyMarkup("service")}<div class="h3ps-ollama-state is-error">
-      <span class="h3ps-ollama-state-icon">!</span><span class="h3ps-ollama-state-copy"><strong>Ollama could not be inspected</strong>
-      <p>${escapeHtml(status.error?.message || "The service returned an unexpected response.")}</p></span>
-      <button class="h3ps-ollama-primary" type="button" data-ollama-refresh>Try again</button>
-    </div>${hostControl}`;
-  }
   const models = ollamaModels();
+  const remote = !isLocalOllamaHost(studio.ollamaHost);
+  const missing = status?.state === "not_installed";
+  const failed = status?.state === "error";
+  const online = !failed && (status?.state === "ready" || status?.running === true);
+  const state = !status ? "Checking…" : missing ? "Not installed" : failed ? "Check failed" : online ? "Connected" : "Offline";
+  const refresh = `<button type="button" class="h3ps-secondary-button" data-ollama-refresh>${icon("refresh",14)} Refresh</button>`;
+  const header = `<header class="h3ps-settings-title">
+    <span><strong>Ollama</strong> <em class="h3ps-settings-state" data-tone="${online ? "ready" : !status || missing ? "idle" : "warn"}">${state}</em></span>
+    ${online ? refresh : ""}
+  </header>${ollamaHostControlMarkup(hostValue)}`;
+  if (!status) return header;
+  if (!online || failed) {
+    const title = failed ? "Ollama could not be inspected" : missing ? "Get Ollama" : remote ? "Check the Ollama host" : "Open Ollama to reconnect";
+    const hint = failed ? status.error?.message || "The service returned an unexpected response."
+      : missing ? "Install the desktop app and open it once, or connect to Ollama on another computer."
+      : remote ? "Make sure Ollama is running on that computer and the host address is correct."
+      : "Ollama is installed, but the service isn’t responding. Open the app and Writer will reconnect automatically.";
+    return `${header}<div class="h3ps-settings-message">
+      ${setupArt(missing ? "download" : "disconnected")}
+      <div><strong>${title}</strong><p>${escapeHtml(hint)}</p>
+        ${missing ? `<a class="h3ps-ollama-primary" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Official download ↗</a>` : ""}
+        <button type="button" class="${missing ? "h3ps-secondary-button" : "h3ps-ollama-primary"}" data-ollama-refresh>${icon("refresh",14)} ${failed ? "Try again" : "Check now"}</button>
+      </div>
+    </div>`;
+  }
   if (!models.length) {
-    return `${header}${ollamaJourneyMarkup("model")}<div class="h3ps-ollama-state h3ps-ollama-model-state">
-      <span class="h3ps-ollama-state-copy"><strong>Add a compatible prompt model</strong>
-      <p>Ollama is running, but no installed model reports both vision and text generation support.</p>
-      <div class="h3ps-ollama-tier-heading">Choose a model for your GPU</div>
+    return `${header}<div class="h3ps-ollama-model-state">
+      <strong>No compatible models</strong>
+      <p>Ollama needs a model that supports both vision and text generation.</p>
       ${renderOllamaModelTiers(status)}
-      <small>Copy a command and run it in Terminal or PowerShell. This page detects the model automatically.</small>
-      <details class="h3ps-ollama-storage-help" data-ollama-storage-help ${studio.ollamaStorageHelpOpen ? "open" : ""}><summary>Need models on another drive?</summary><p>Ollama manages one global model store. Set <code>OLLAMA_MODELS</code> before pulling a model, then restart Ollama. <a href="https://docs.ollama.com/windows#changing-model-location" target="_blank" rel="noopener noreferrer">Official instructions ↗</a></p></details></span>
-    </div>${hostControl}`;
+    </div>`;
   }
   const selected = ollamaModelForSettings();
   const tested = selected?.tested_for_h3 === true;
   const addModelOpen = studio.ollamaAddModelOpen === true;
-  return `${header}${ollamaJourneyMarkup("ready")}<div class="h3ps-ollama-ready">
-    <div class="h3ps-ollama-ready-heading"><span class="h3ps-provider-icon" data-provider-icon="ollama" aria-hidden="true"></span><span><strong>Ollama is ready</strong><small>Version ${escapeHtml(status.version || "unknown")} · ${remoteHost ? escapeHtml(studio.ollamaHost) : "local service"}</small></span><em>Running</em></div>
-    <div class="h3ps-ollama-model-heading"><span>Prompt model</span><button class="h3ps-ollama-add-model-toggle" type="button" data-ollama-add-model aria-expanded="${String(addModelOpen)}">${addModelOpen ? "− Hide models" : "+ Add model"}</button></div>
-    <label class="h3ps-ollama-model-select"><select data-ollama-model>${models.map((model) => `<option value="${escapeHtml(model.remote_model)}" ${model.remote_model === selected?.remote_model ? "selected" : ""}>${escapeHtml(model.name)}${model.parameter_size ? ` · ${escapeHtml(model.parameter_size)}` : ""}${model.quantization_level ? ` · ${escapeHtml(model.quantization_level)}` : ""}</option>`).join("")}</select></label>
-    ${addModelOpen ? `<div class="h3ps-ollama-add-model"><strong>Choose another tested model</strong>${renderOllamaModelTiers(status)}<small>Copy a command and run it in Terminal or PowerShell. Select Refresh after the pull completes.</small></div>` : ""}
-    <div class="h3ps-ollama-badges"><span>Vision</span><span>${selected?.thinking_detected ? "Thinking detected" : "Standard generation"}</span><span class="${tested ? "is-tested" : ""}">${tested ? "Tested for H3" : "Compatible · not yet H3-tested"}</span></div>
-    <p>${tested ? "This exact Ollama tag passed the focused H3 Generate and Refine smoke test." : "Compatibility comes from Ollama model metadata. It is not a quality guarantee for H3 prompts."}</p>
-    <small>Use “Keep model loaded” on the Generate page to control whether Ollama retains this model after each request.</small>
-  </div>${hostControl}`;
+  const meta = [selected.remote_model === selected.name ? "" : selected.remote_model, selected.parameter_size, selected.quantization_level].filter(Boolean).join(" · ");
+  return `${header}<div class="h3ps-ollama-ready">
+    <div class="h3ps-model-subhead"><strong>Prompt model</strong>
+      <button class="h3ps-ollama-add-model-toggle" type="button" data-ollama-add-model aria-expanded="${String(addModelOpen)}">${addModelOpen ? "Hide models" : "+ Add model"}</button>
+    </div>
+    <div class="h3ps-ollama-model-select h3ps-model-choice">
+      ${modelGlyph("ollama")}
+      <span class="h3ps-choice-copy"><strong>${escapeHtml(selected.name)}</strong><small>${escapeHtml(meta)}</small></span>
+      <span class="h3ps-choice-badge">${icon("image",15)} Vision</span>
+      <span class="h3ps-choice-badge">${tested ? icon("check",15) + " H3 tested" : "Compatible · not yet H3-tested"}</span>${icon("swap",17)}
+      <select aria-label="Ollama prompt model" data-ollama-model>${models.map((model) => `<option value="${escapeHtml(model.remote_model)}" ${model.remote_model === selected?.remote_model ? "selected" : ""}>${escapeHtml(model.name)}${model.parameter_size ? ` · ${escapeHtml(model.parameter_size)}` : ""}${model.quantization_level ? ` · ${escapeHtml(model.quantization_level)}` : ""}</option>`).join("")}</select>
+    </div>
+    <p>${icon("pulse",15)} ${selected?.thinking_detected ? "Thinking detected" : "Standard generation"}${status.version ? " · Ollama " + escapeHtml(status.version) : ""}</p>
+    ${addModelOpen ? `<div class="h3ps-ollama-add-model"><strong>Choose another tested model</strong>${renderOllamaModelTiers(status)}</div>` : ""}
+  </div>`;
 }
 
 const API_PROVIDER_UI = {
@@ -2068,7 +2293,7 @@ function renderApiProviderControl() {
     <button type="button" class="h3ps-api-preset ${id === config.preset ? "is-selected" : ""}" data-api-preset="${id}">
       <span class="h3ps-provider-icon" data-provider-icon="${provider.icon}" aria-hidden="true"></span><span><strong>${provider.name}</strong><small>${provider.note}</small></span>${icon("check", 13)}
     </button>`).join("");
-  const header = `<header class="h3ps-settings-section-heading"><span><small>OpenAI-compatible</small><strong>API providers</strong></span></header>`;
+  const header = `<header class="h3ps-settings-title"><strong>API providers</strong><small>Connect a hosted provider or an OpenAI-compatible endpoint.</small></header>`;
   const disclosure = `<div class="h3ps-api-disclosure"><strong>What leaves this computer</strong><p>The provider receives your brief, H3 instructions, prepared images and one derived contact sheet per video in the current manifest. Original videos and audio bytes are not uploaded.</p>${config.preset === "openrouter" ? "<small>OpenRouter forwards the request to an upstream model provider with its own data policy.</small>" : ""}</div>`;
   const policyLinks = [
     providerMetadata.pricing_url ? `<a href="${escapeHtml(providerMetadata.pricing_url)}" target="_blank" rel="noopener noreferrer">Pricing ↗</a>` : "",
@@ -2141,16 +2366,16 @@ function directModelForSettings() {
 
 function syncProviderSettings() {
   const provider = ["direct", "external", "ollama", "api"].includes(studio.settingsProvider) ? studio.settingsProvider : "direct";
-  studio.root.querySelectorAll("[data-provider-option]").forEach((button) => {
-    const selected = button.dataset.providerOption === provider;
-    button.classList.toggle("is-selected", selected);
-    button.setAttribute("aria-selected", String(selected));
-  });
+  syncSettingsNavigation(studio);
   studio.root.querySelectorAll("[data-provider-panel]").forEach((panel) => {
     panel.hidden = panel.dataset.providerPanel !== provider;
   });
   const runtimeSettings = studio.root.querySelector(".h3ps-runtime-settings");
-  runtimeSettings.hidden = !["direct", "ollama"].includes(provider);
+  runtimeSettings.hidden = !["direct", "ollama"].includes(provider)
+    || (provider === "direct" ? !localModels().length : !ollamaModels().length);
+  runtimeSettings.querySelector("[data-ollama-context-help]").textContent = studio.selectedModel?.family === "ollama" && studio.selectedModel.model_context_limit
+    ? `Up to ${studio.selectedModel.model_context_limit.toLocaleString()} tokens. Leave blank for Auto.`
+    : "Tokens. Leave blank for Auto.";
   runtimeSettings.querySelector("[data-ollama-context]").hidden = provider !== "ollama";
   const ollamaContext = runtimeSettings.querySelector("[data-ollama-context-input]");
   if (ollamaContext !== document.activeElement) ollamaContext.value = studio.ollamaContextTokens ?? "";
@@ -2159,9 +2384,7 @@ function syncProviderSettings() {
   else ollamaContext.removeAttribute("max");
   runtimeSettings.querySelector('[data-runtime-toggle="context"]').closest(".h3ps-runtime-control").hidden = provider !== "direct";
   runtimeSettings.querySelector('[data-runtime-toggle="kv"]').closest(".h3ps-runtime-control").hidden = provider !== "direct";
-  runtimeSettings.querySelector("[data-runtime-management]").textContent = provider === "ollama"
-    ? "Leave Context empty for Auto, or enter a token count within the model's limit. Generation budget sets the reply length."
-    : "Direct GGUF runtime settings are applied to the next request.";
+  runtimeSettings.querySelector("[data-runtime-management]").textContent = "Changes apply to your next request.";
 }
 
 function directModelRuntimeSuffix(model) {
@@ -2218,11 +2441,50 @@ function renderProjectorChoice(model) {
   });
 }
 
+function syncDirectModelCard(model) {
+  const {root, ggufRuntimeDiagnostics:diagnostics} = studio;
+  const onboarding = diagnostics?.onboarding?.state;
+  const state = root.querySelector("[data-direct-state]");
+  const labels = {missing:"Runtime missing", broken:"Runtime error", update_required:"Update required"};
+  const runtime = labels[onboarding] || labels[model?.runtime_requirement?.state];
+  const ready = model?.runtime_ready && model.model_ready !== false && !runtime;
+  state.textContent = runtime || (ready ? "Ready" : model ? "Needs setup" : studio.preferencesRestoring ? "Scanning…" : "No models");
+  state.dataset.tone = ready ? "ready" : runtime || model ? "warn" : "idle";
+  if (HOST_CAPABILITIES.windowed) {
+    root.querySelector("[data-direct-description]").textContent = onboarding === "missing" && model
+      ? "Your GGUF files are here. ComfyUI needs a runtime to load them."
+      : !model && onboarding === "ready" ? "llama-cpp-python is installed. No compatible GGUF files were found."
+      : "Local models in ComfyUI · llama-cpp-python";
+  }
+  root.querySelector("[data-installed-model-heading]").textContent = !model ? "Model setup" : runtime ? "Detected model" : "Prompt model";
+  root.querySelector(".h3ps-installed-model-control").hidden = !model;
+  root.querySelector("[data-model-source-label]").hidden = !model || !!runtime;
+  if (!model) return;
+  const name = root.querySelector("[data-direct-name]");
+  name.textContent = model.name.split("/").pop();
+  name.title = model.name;
+  root.querySelector("[data-direct-meta]").textContent = [model.format, modelVramLabel(model), directModelRuntimeSuffix(model)].filter(Boolean).join(" · ");
+  root.querySelector("[data-direct-vision]").textContent = isTextOnlyDirectModel(model) ? "Text only" : model.capabilities?.images ? "Vision" : "";
+}
+
+// In particular, do not replace a form under keyboard focus on an unrelated
+// discovery result, or on every automatic Ollama check.
+const renderedProvider = new WeakMap();
+function updateProvider(selector, html) {
+  const slot = studio.root.querySelector(selector);
+  if (renderedProvider.get(slot) === html) return;
+  renderedProvider.set(slot, html);
+  slot.innerHTML = html;
+}
+
 function renderInferenceSettings() {
   const ollamaHostDraft = studio.root.querySelector('[data-ollama-host-form] input[name="host"]')?.value;
+  const focus = document.activeElement;
+  const restoreHostFocus = focus?.matches('[data-ollama-host-form] input[name="host"]') && [focus.selectionStart,focus.selectionEnd];
   const models = localModels();
   const directModel = directModelForSettings();
   renderProjectorChoice(directModel);
+  syncDirectModelCard(directModel);
   const select = studio.root.querySelector("[data-installed-model]");
   select.disabled = !models.length;
   select.innerHTML = models.length
@@ -2254,11 +2516,16 @@ function renderInferenceSettings() {
   } else {
     directStatus.innerHTML = "";
   }
-  studio.root.querySelector("[data-model-scan-slot]").innerHTML = renderModelScanDetails();
-  studio.root.querySelector("[data-verified-models-slot]").innerHTML = studio.modelSetup.length ? renderOtherModelsTrigger() : "";
-  studio.root.querySelector("[data-external-provider-control]").innerHTML = renderExternalServerControl();
-  studio.root.querySelector("[data-ollama-provider-control]").innerHTML = renderOllamaProviderControl(ollamaHostDraft);
-  studio.root.querySelector("[data-api-provider-control]").innerHTML = renderApiProviderControl();
+  updateProvider("[data-model-scan-slot]", renderModelScanDetails());
+  updateProvider("[data-verified-models-slot]", studio.modelSetup.length ? renderOtherModelsTrigger() : "");
+  updateProvider("[data-external-provider-control]", renderExternalServerControl());
+  updateProvider("[data-ollama-provider-control]", renderOllamaProviderControl(ollamaHostDraft));
+  updateProvider("[data-api-provider-control]", renderApiProviderControl());
+  if (restoreHostFocus && !focus.isConnected && studio.ollamaHostSettingsOpen) {
+    const input = studio.root.querySelector('[data-ollama-host-form] input[name="host"]');
+    input.focus({preventScroll:true});
+    input.setSelectionRange(...restoreHostFocus);
+  }
   const catalog = studio.root.querySelector("[data-other-models-catalog]");
   catalog.innerHTML = `<div class="h3ps-model-setup-list">${renderModelSetupRows()}</div>`;
   syncSelectedModelSourceLabel();
@@ -2296,7 +2563,12 @@ async function refreshGGUFRuntimeDiagnostics(force = false) {
   }
 }
 
+function clearPendingKeys() {
+  studio.root.querySelectorAll('[data-settings-view] input[type="password"]').forEach(input => { input.value = ""; });
+}
+
 function selectSettingsProvider(provider) {
+  if (studio.settingsProvider !== provider) clearPendingKeys();
   studio.modelSelectionRevision = (studio.modelSelectionRevision || 0) + 1;
   setOtherModelsPopover(false);
   rememberRuntimePreferences();
@@ -2479,7 +2751,7 @@ function syncContextAvailability() {
 }
 
 function syncAdvancedRuntimeControls() {
-  const direct = studio.selectedModel?.family === "gguf";
+  const direct = studio.settingsProvider === "direct" && studio.selectedModel?.family === "gguf";
   const advanced = studio.root.querySelector("[data-direct-runtime-advanced]");
   const ollama = studio.settingsProvider === "ollama";
   advanced.hidden = !direct && !ollama;
@@ -2496,7 +2768,7 @@ function syncAdvancedRuntimeControls() {
   studio.root.querySelector("[data-custom-generation-budget-input]").value = studio.generationBudgetTokens || "";
 
   const values = direct ? (studio.selectedModel?.reasoning_effort_values || []) : [];
-  if (studio.reasoningEffort !== "auto" && !values.includes(studio.reasoningEffort)) {
+  if (direct && studio.reasoningEffort !== "auto" && !values.includes(studio.reasoningEffort)) {
     studio.reasoningEffort = "auto";
     studio.directReasoningEffort = "auto";
   }
@@ -2511,6 +2783,10 @@ function syncAdvancedRuntimeControls() {
   studio.root.querySelector("[data-direct-advanced-summary]").textContent = overrideCount
     ? `${overrideCount} override${overrideCount === 1 ? "" : "s"}`
     : "Auto";
+  studio.root.querySelector("[data-advanced-description]").textContent =
+    ollama ? "Generation budget" : "KV cache, generation budget" + (values.length ? " and reasoning effort" : "");
+  studio.root.querySelector("[data-runtime-defaults]").hidden =
+    !overrideCount && (ollama ? !studio.ollamaContextTokens : studio.contextProfile === "auto");
   const menu = studio.root.querySelector('[data-runtime-menu="reasoning"]');
   menu.innerHTML = ["auto", ...values].map((value) => `<button type="button" data-runtime-option="reasoning" data-value="${escapeHtml(value)}">${value === "auto" ? "Auto" : escapeHtml(value[0].toUpperCase() + value.slice(1))}</button>`).join("");
   menu.querySelectorAll('[data-runtime-option="reasoning"]').forEach((button) => button.addEventListener("click", (event) => applyRuntimeOption(button, event)));
@@ -2522,6 +2798,13 @@ function setRuntimeMenuOpen(name, open, restoreFocus = false) {
   const toggle = studio.root.querySelector(`[data-runtime-toggle="${name}"]`);
   if (!menu) return;
   menu.hidden = !open;
+  if (open && toggle) {
+    const bounds = menu.closest("[data-settings-scroll]").getBoundingClientRect();
+    const rect = toggle.getBoundingClientRect();
+    const above = rect.top - bounds.top, below = bounds.bottom - rect.bottom;
+    menu.classList.toggle("opens-above", below < menu.scrollHeight + 8 && above > below);
+    menu.style.maxHeight = Math.max(100, Math.max(above, below) - 12) + "px";
+  }
   toggle?.setAttribute("aria-expanded", String(open));
   if (!open && restoreFocus) toggle?.focus({ preventScroll: true });
 }
@@ -2598,9 +2881,20 @@ function placeImageSystemEditor(settingsOpen) {
 function setSettingsOpen(open, returnFocus = true) {
   if (!studio) return;
   if (open) studio.settingsOpener = document.activeElement;
+  else clearPendingKeys();
   setOtherModelsPopover(false);
-  const selectedProvider = studio.selectedModel?.family === "external" ? "external" : studio.selectedModel?.family === "ollama" ? "ollama" : studio.selectedModel?.family === "api" ? "api" : studio.selectedModel?.family === "gguf" ? "direct" : null;
-  if (!open && selectedProvider) studio.settingsProvider = selectedProvider;
+  closeRuntimeMenus();
+  disarmDraftDefaults();
+  const selectedProvider = settingsProviderFor(studio.selectedModel);
+  if (!open && selectedProvider && selectedProvider !== studio.settingsProvider) {
+    rememberRuntimePreferences();
+    studio.settingsProvider = selectedProvider;
+    applyRuntimePreferences(selectedProvider);
+    syncRuntimeSummary();
+  }
+  studio.settingsPane = null;
+  studio.root.querySelector("[data-settings-scroll]").scrollTop = 0;
+  studio.root.querySelector("[data-close-settings]").hidden = !open;
   studio.root.querySelector("[data-settings-view]").hidden = !open;
   studio.root.querySelectorAll("[data-generate-view]").forEach((element) => { element.hidden = open; });
   studio.root.querySelector("[data-open-settings-header]").hidden = open;
@@ -2613,7 +2907,6 @@ function setSettingsOpen(open, returnFocus = true) {
     syncRuntimeSummary();
     syncSystemPromptEditors();
     setSystemPromptProfile(studio.settingsPromptProfile);
-    setSystemPromptEditorOpen(false);
     focusAvailableControl(studio.root.querySelector("[data-close-settings]"));
   } else {
     if (returnFocus && !focusAvailableControl(studio.settingsOpener)) {
@@ -2630,7 +2923,7 @@ function syncOllamaAutoDetection() {
   studio.ollamaPollTimer = null;
   const settingsOpen = studio.root.classList.contains("is-settings-open");
   const needsDetection = studio.settingsProvider === "ollama" && studio.ollamaStatus?.state !== "ready";
-  if (!settingsOpen || !needsDetection) return;
+  if (!settingsOpen || studio.settingsPane || !needsDetection) return;
   studio.ollamaPollTimer = setTimeout(() => refreshOllama({ automatic: true }), 4000);
 }
 
@@ -2668,7 +2961,8 @@ async function connectExternalServer(form) {
   } finally {
     if (studio.externalConnectionAttempt === attempt) {
       submit.disabled = false;
-      submit.textContent = "Connect";
+      submit.textContent = studio.externalModel ? "Reconnect" : "Connect";
+      form.elements.api_key.value = "";
     }
   }
 }
@@ -2763,6 +3057,7 @@ async function connectConfiguredApiProvider(form) {
     if (studio.apiConnectionAttempt === attempt) {
       submit.disabled = false;
       submit.textContent = "Connect & test";
+      form.elements.api_key.value = "";
     }
   }
 }
@@ -2918,6 +3213,7 @@ async function configureOllamaHost(form) {
     const status = await getOllamaStatus(requestedHost);
     const endpoint = normalizeOllamaHost(status.endpoint || requestedHost);
     const changed = endpoint !== studio.ollamaHost;
+    if (changed) studio.ollamaTier = null;
     const ollamaWasSelected = studio.selectedModel?.family === "ollama";
     studio.ollamaHost = endpoint;
     studio.ollamaModelName = loadOllamaModel(localStorage, endpoint);
@@ -2962,6 +3258,7 @@ async function refreshOllama({ automatic = false } = {}) {
   studio.ollamaPollTimer = null;
   const control = studio.root.querySelector("[data-ollama-provider-control]");
   const refreshButton = control?.querySelector("[data-ollama-refresh]");
+  const refreshLabel = refreshButton?.innerHTML;
   if (refreshButton && !automatic) {
     refreshButton.disabled = true;
     refreshButton.textContent = "Checking…";
@@ -2976,7 +3273,7 @@ async function refreshOllama({ automatic = false } = {}) {
     const model = ollamaModelForSettings();
     if (model && studio.settingsProvider === "ollama") selectModel(model);
     else renderInferenceSettings();
-    if (!automatic && status.state !== "ready") {
+    if (!automatic && status.state !== "ready" && !status.running) {
       showToast(
         status.state === "not_installed" ? "Ollama is not installed" : "Ollama is not running",
         studio.ollamaHost !== DEFAULT_OLLAMA_HOST
@@ -2993,6 +3290,10 @@ async function refreshOllama({ automatic = false } = {}) {
     if (!automatic) showToast("Ollama check failed", error.message, error.details);
   } finally {
     studio.ollamaRefreshBusy = false;
+    if (refreshButton?.isConnected && !automatic) {
+      refreshButton.disabled = false;
+      refreshButton.innerHTML = refreshLabel;
+    }
     syncOllamaAutoDetection();
   }
 }
@@ -3093,7 +3394,7 @@ async function submitLyricsRefinement() {
   } finally {
     studio.lyricsRequestBusy = false;
     submit.disabled = false;
-    submit.innerHTML = `${icon("spark", 13)} Refine`;
+    submit.innerHTML = `${icon("write", 13)} Refine`;
     try {
       const status = await getStatus(studio.ollamaHost);
       updatePromptResidency(status);
@@ -3109,7 +3410,7 @@ async function submitRefinement() {
   const submit = panel.querySelector("[data-refine-submit]");
   const instruction = panel.querySelector("textarea").value.trim();
   const output = studio.root.querySelector("[data-output]");
-  if (submit.disabled || studio.requestBusy) return;
+  if (submit.disabled || studio.requestBusy || !validSingleDuration()) return;
   if (!instruction) {
     showToast("Add a revision note", "Tell the model what should change in the current prompt.");
     return;
@@ -3123,8 +3424,9 @@ async function submitRefinement() {
     return;
   }
   if (!generationModeIsAvailable()) return;
+  const session = studio.sessionId, brief = currentBriefTextarea().value;
   if (!await prepareWriterRequest()) return;
-
+  if (session !== studio.sessionId || currentBriefTextarea().value !== brief) return;
   const previousPrompt = output.value;
   const previousMeta = studio.root.querySelector(".h3ps-editor-meta span:last-child").textContent;
   markActiveWriterRequest();
@@ -3139,6 +3441,7 @@ async function submitRefinement() {
       lyrics: studio.mode === "Music3" ? studio.root.querySelector("[data-music-lyrics]").value : "",
       seed: newGenerationSeed(),
     })));
+    if (session !== studio.sessionId || currentBriefTextarea().value !== brief) return;
     if (output.value !== previousPrompt) {
       showToast("Prompt kept", "The rewrite was not applied because you edited the prompt.");
       return;
@@ -3180,7 +3483,7 @@ async function submitRefinement() {
     else showToast(error.code || "Refinement failed", error.message, error.details);
   } finally {
     submit.disabled = false;
-    submit.innerHTML = `${icon("spark", 13)} Refine`;
+    submit.innerHTML = `${icon("write", 13)} Refine`;
     try {
       const status = await getStatus(studio.ollamaHost);
       updatePromptResidency(status);
@@ -3217,6 +3520,7 @@ function syncFullscreenState() {
 function syncTheme() {
   if (!studio) return;
   studio.root.dataset.theme = studio.theme;
+  studio.root.querySelector("[data-settings-theme]").value = studio.theme;
   studio.floatingMedia?.refresh();
   const button = studio.root.querySelector("[data-theme-toggle]");
   if (!button) return;
@@ -3296,6 +3600,7 @@ function createStudio() {
           <img class="h3ps-brandmark" src="${studioBrandIcon}" alt="H3 Prompt Writer">
           <span><strong>H3 Prompt Writer</strong></span>
         </div>
+        <span class="h3ps-settings-crumb">${icon("chevron",14)} Settings</span>
         <nav class="h3ps-workspaces" aria-label="Writer workspace">
           <button type="button" data-workspace="video">H3 Video</button>
           <button type="button" data-workspace="image">H3 Image</button>
@@ -3318,6 +3623,7 @@ function createStudio() {
             </div>
           </div>
           <button class="h3ps-icon-button" type="button" title="Enter fullscreen" aria-label="Enter fullscreen" aria-pressed="false" data-fullscreen-toggle>${icon("expand", 17)}</button>
+          <span class="h3ps-settings-heading"><button class="h3ps-secondary-button" type="button" data-close-settings hidden>${icon("back",15)} Back<span> to Generate</span></button></span>
           <button class="h3ps-icon-button" type="button" title="Close" data-close-studio>${icon("close", 18)}</button>
         </div>
       </header>
@@ -3364,15 +3670,20 @@ function createStudio() {
           <div class="h3ps-media" data-h3ps-media></div>
 
           <div class="h3ps-control-grid">
-            <label class="h3ps-field h3ps-duration-field"><span>Duration <b data-duration-label>10 seconds</b></span><div><input type="range" min="1" max="20" step="1" value="10" style="--h3ps-range:47.37%" data-duration-slider><i></i></div></label>
+            <div class="h3ps-field h3ps-duration-field"><span>Duration <b data-duration-label>10 seconds</b><button type="button" data-duration-fix hidden></button></span><div><input type="range" aria-label="Duration in seconds" min="1" max="${MAX_VIDEO_SECONDS}" step="1" value="10" data-duration-slider><i></i></div></div>
             ${aspectRatioMarkup(icon)}
           </div>
 
-          <label class="h3ps-brief">
-            <span><strong>Creative brief</strong><small>Describe what should happen in the video</small></span>
-            <textarea spellcheck="true" data-video-brief>Use identity and wardrobe from Picture 1 and the slow lateral camera movement from Video 1. A solitary character waits at a rain-soaked tram stop at blue hour, notices an approaching light and turns into the wind. End on a quiet, unresolved look; keep the shot cinematic, realistic and restrained.</textarea>
+          <div class="h3ps-brief">
+            <span><strong><label for="h3ps-video-brief">Creative brief</label></strong><small>Describe what should happen in the video</small></span>
+            <div class="h3ps-creative-field">
+              <textarea id="h3ps-video-brief" spellcheck="true" data-video-brief>Use identity and wardrobe from Picture 1 and the slow lateral camera movement from Video 1. A solitary character waits at a rain-soaked tram stop at blue hour, notices an approaching light and turns into the wind. End on a quiet, unresolved look; keep the shot cinematic, realistic and restrained.</textarea>
+              <div role="separator" aria-label="Creative brief height" aria-orientation="horizontal"
+                aria-controls="h3ps-video-brief" tabindex="0" data-creative-brief-grip
+                title="Drag or use ↑ and ↓ to resize. Double-click or press Enter for automatic height."></div>
+            </div>
             <small class="h3ps-char-count">0 characters</small>
-          </label>
+          </div>
 
           </div>
 
@@ -3380,11 +3691,16 @@ function createStudio() {
             <div class="h3ps-section-heading"><span><small>Media</small><strong>Reference images</strong></span></div>
             <p class="h3ps-section-hint" data-image-hint></p>
             <div class="h3ps-media" data-image-media></div>
-            <label class="h3ps-brief">
-              <span><strong>Creative brief</strong></span>
-              <textarea spellcheck="true" data-image-brief></textarea>
+            <div class="h3ps-brief">
+              <span><strong><label for="h3ps-image-brief">Creative brief</label></strong></span>
+              <div class="h3ps-creative-field">
+                <textarea id="h3ps-image-brief" spellcheck="true" data-image-brief></textarea>
+                <div role="separator" aria-label="Creative brief height" aria-orientation="horizontal"
+                  aria-controls="h3ps-image-brief" tabindex="0" data-creative-brief-grip
+                  title="Drag or use ↑ and ↓ to resize. Double-click or press Enter for automatic height."></div>
+              </div>
               <small class="h3ps-char-count">0 characters</small>
-            </label>
+            </div>
             <details class="h3ps-music-system-prompt h3ps-image-system" data-image-system>
               <summary class="h3ps-music-system-prompt-toggle"><strong>System Prompt</strong><span>${icon("chevron", 12)}</span></summary>
             </details>
@@ -3402,7 +3718,7 @@ function createStudio() {
               <small class="h3ps-char-count">0 / 4,000</small>
             </label>
             <div class="h3ps-lyrics-refine-tools">
-              <button class="h3ps-secondary-button" type="button" title="Refine Lyrics with the selected prompt model" data-lyrics-refine-toggle>${icon("spark", 15)} Refine</button>
+              <button class="h3ps-secondary-button" type="button" title="Refine Lyrics with the selected prompt model" data-lyrics-refine-toggle>${icon("write", 15)} Refine</button>
             </div>
             <section class="h3ps-refine h3ps-lyrics-refine" data-lyrics-refine-panel hidden>
               <div class="h3ps-refine-heading">
@@ -3414,7 +3730,7 @@ function createStudio() {
                 <button type="button" class="h3ps-text-button" data-lyrics-refine-restore hidden>Restore previous</button>
                 <span></span>
                 <button type="button" class="h3ps-text-button" data-lyrics-refine-cancel>Cancel</button>
-                <button type="button" class="h3ps-refine-submit" data-lyrics-refine-submit>${icon("spark", 13)} Refine</button>
+                <button type="button" class="h3ps-refine-submit" data-lyrics-refine-submit>${icon("write", 13)} Refine</button>
               </div>
             </section>
             <section class="h3ps-music-system-prompt">
@@ -3458,16 +3774,16 @@ function createStudio() {
               <div class="h3ps-refine-heading-actions">
                 <button type="button" class="h3ps-text-button" data-refine-restore hidden>Restore original</button>
                 <button type="button" class="h3ps-text-button" data-refine-cancel>Cancel</button>
-                <button type="button" class="h3ps-refine-submit" data-refine-submit>${icon("spark", 13)} Refine</button>
+                <button type="button" class="h3ps-refine-submit" data-refine-submit>${icon("write", 13)} Refine</button>
               </div>
             </div>
             <textarea rows="2" data-refine-instruction placeholder="For example: make the camera movement slower and keep the ending more ambiguous."></textarea>
           </div>
           <div class="h3ps-output-actions">
             <span class="h3ps-output-primary-actions">
-              <button class="h3ps-secondary-button" type="button" title="Refine with local LLM" data-refine-toggle>${icon("spark", 15)} Refine</button>
+              <button class="h3ps-secondary-button" type="button" title="Refine with local LLM" data-refine-toggle>${icon("write", 15)} Refine</button>
             </span>
-            ${copyButtonMarkup(icon, "data-copy", '<span data-copy-label>Copy prompt</span>')}
+            ${copyButtonMarkup(icon, "data-copy", '<span class="h3ps-copy-text"><span data-copy-label>Copy prompt</span><span data-copy-feedback role="status"></span></span>')}
           </div>
         </section>
       </div>
@@ -3477,6 +3793,7 @@ function createStudio() {
           <button class="h3ps-memory-action" type="button" data-comfy-memory-action title="Unload models held by ComfyUI without clearing cached workflow results">${icon("memory", 15)}Free ComfyUI VRAM</button>
           <span class="h3ps-prompt-lifecycle-actions" data-prompt-lifecycle-actions></span>
         </div>
+        <span data-ready-status role="status" aria-live="polite" aria-atomic="true"></span>
         <div class="h3ps-status is-busy" role="status" aria-live="polite" aria-atomic="true" data-status hidden><span><strong></strong><small data-status-detail></small></span></div>
         <div class="h3ps-footer-actions">
           <span class="h3ps-generation-options">
@@ -3484,7 +3801,7 @@ function createStudio() {
             <label class="h3ps-toggle-control" data-keep-loaded-control title="Keep the prompt model in VRAM for the next prompt"><input type="checkbox" data-keep-loaded><span></span>Keep model loaded</label>
             ${autoVramControlMarkup(VRAM_HANDOFF_SUPPORTED)}
           </span>
-          <button class="h3ps-primary-button" type="button" data-generate>${icon("spark", 16)}<span data-generate-label>Generate prompt</span></button>
+          <button class="h3ps-primary-button" type="button" data-generate>${icon("generate", 16)}<span data-generate-label>Generate prompt</span></button>
         </div>
       </footer>
     </section>
@@ -3495,10 +3812,24 @@ function createStudio() {
       <div class="h3ps-other-models-catalog" data-other-models-catalog></div>
     </section>
 
-    <div class="h3ps-toast" role="status" aria-live="polite" aria-atomic="true" data-h3ps-toast><span class="h3ps-toast-icon">${icon("info", 17)}</span><span><strong data-toast-title>Notice</strong><span data-toast-message></span><button type="button" class="h3ps-toast-action" data-toast-action hidden></button><details data-toast-details hidden><summary>Technical details</summary><pre></pre></details></span></div>`;
+    <div class="h3ps-toast" data-h3ps-toast inert>
+      <span class="h3ps-toast-icon" aria-hidden="true">
+        ${icon("info", 17)}
+        <svg viewBox="0 0 24 24" data-toast-warning><path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.1"/></svg>
+        <svg viewBox="0 0 24 24" data-toast-error><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>
+        <span data-toast-clock></span>
+      </span>
+      <span class="h3ps-toast-copy" role="status" aria-live="polite" aria-atomic="true">
+        <strong data-toast-title></strong><span data-toast-message></span>
+      </span>
+      <button type="button" class="h3ps-toast-action" data-toast-action hidden></button>
+      <button type="button" data-toast-dismiss aria-label="Dismiss notification" title="Dismiss">${icon("close", 16)}</button>
+      <details data-toast-details hidden><summary>Technical details</summary><pre></pre></details>
+    </div>`;
   document.body.appendChild(root);
 
   studio = { root, ...createStudioState({ sessionId: createSessionId(), storage: localStorage }) };
+  bindToast(root.querySelector("[data-h3ps-toast]"));
   root.querySelector("[data-comfy-memory-action]").hidden = !HOST_CAPABILITIES.comfyMemory;
   if (!HOST_CAPABILITIES.windowed) {
     studio.fullscreen = true;
@@ -3529,13 +3860,15 @@ function createStudio() {
       icon,
       onAddFrame: async (blob, filename) => {
         const file = new File([blob], filename, { type: "image/png" });
-        const result = await uploadMedia(studio.sessionId, "Reference", [file]);
+        const action = () => uploadMedia(studio.sessionId, "Reference", [file]);
+        const result = await action();
         studio.assets.push(...result.assets);
         showToast("Picture added", result.assets[0].reference);
         renderMedia(studio.mode);
       },
       onAddAudio: async (blob, filename) => {
-        const result = await uploadMedia(studio.sessionId, "Reference", [new File([blob], filename, { type: "audio/wav" })]);
+        const action = () => uploadMedia(studio.sessionId, "Reference", [new File([blob], filename, { type: "audio/wav" })]);
+        const result = await action();
         studio.assets.push(...result.assets);
         showToast("Audio added", `${result.assets[0].reference}. Connect the downloaded WAV separately in H3. Writer does not analyze sound; describe its role in the Brief.`);
         renderMedia(studio.mode);
@@ -3551,10 +3884,7 @@ function createStudio() {
     });
   }, mediaToolUnavailable);
   root.querySelector("[data-lyrics-use-brief]").checked = studio.musicLyricsUseBrief;
-  const durationSlider = root.querySelector("[data-duration-slider]");
-  durationSlider.value = String(studio.durationSeconds);
-  durationSlider.style.setProperty("--h3ps-range", `${(studio.durationSeconds - 1) / 19 * 100}%`);
-  root.querySelector("[data-duration-label]").textContent = `${studio.durationSeconds} seconds`;
+  updateDuration(root, studio.durationSeconds);
   studio.aspectControl = bindAspectRatio(root.querySelector('[data-choice-toggle="aspect"]').closest(".h3ps-choice"), studio.aspectRatio, value => {
     studio.aspectRatio = value;
     studio.book?.changed();
@@ -3566,6 +3896,7 @@ function createStudio() {
   root.querySelectorAll("[data-close-studio]").forEach((el) => el.addEventListener("click", closeStudio));
   root.querySelector("[data-fullscreen-toggle]").addEventListener("click", () => setFullscreen(!studio.fullscreen));
   root.querySelector("[data-theme-toggle]").addEventListener("click", () => setTheme(studio.theme === "light" ? "dark" : "light"));
+  root.querySelector("[data-settings-theme]").addEventListener("change", event => setTheme(event.target.value));
   root.querySelectorAll("[data-open-floating-media]").forEach(button => button.addEventListener("click", openFloatingMedia));
   root.querySelector("[data-open-composer]").addEventListener("click", (event) => openMediaComposer(event.currentTarget));
   root.querySelector("[data-interface-size-toggle]").addEventListener("click", () => {
@@ -3691,7 +4022,8 @@ function createStudio() {
       if(file.size>2_000_000) throw Error("Draft file is too large (maximum 2 MB).");
       const value=parseDraft(await file.text());
       showToast("Load text draft?", "Opens in a new tab without media. Single drafts also restore their system instructions in Settings.",
-        value.media.length ? {references:value.media} : null, {label:"Load draft",onClick:()=>loadTextDraft(value)});
+        value.media.length ? {references:value.media} : null, {label:"Load draft",onClick:()=>loadTextDraft(value)},
+        {sticky:true, tone:"neutral"});
     } catch(error) { showToast("Load draft",error.message); }
   };
   root.querySelector("[data-restore-default-drafts]").addEventListener("click", restoreDefaultDrafts);
@@ -3720,11 +4052,34 @@ function createStudio() {
     }
   });
 
+  root.querySelector("[data-duration-fix]").addEventListener("click", () => {
+    const slider = root.querySelector("[data-duration-slider]");
+    slider.value = String(MAX_VIDEO_SECONDS);
+    slider.dispatchEvent(new Event("input",{bubbles:true}));
+    slider.focus();
+  });
   root.querySelector("[data-duration-slider]").addEventListener("input", (event) => {
-    studio.durationSeconds = Number(event.target.value);
-    root.querySelector("[data-duration-label]").textContent = `${studio.durationSeconds} seconds`;
-    event.target.style.setProperty("--h3ps-range", `${(studio.durationSeconds - 1) / 19 * 100}%`);
+    const seconds = Number(event.target.value);
+    studio.durationSeconds = seconds;
+    updateDuration(root, seconds);
     saveUserPreferences(localStorage, studio);
+  });
+  root.querySelector("[data-runtime-defaults]").addEventListener("click", () => {
+    closeRuntimeMenus();
+    if (studio.settingsProvider === "ollama") {
+      studio.ollamaContextTokens = null;
+      root.querySelector("[data-ollama-context-input]").value = "";
+    } else {
+      studio.contextProfile = studio.kvCache = studio.reasoningEffort = "auto";
+      studio.contextTokens = null;
+    }
+    studio.generationBudget = "auto";
+    studio.generationBudgetTokens = null;
+    rememberRuntimePreferences();
+    syncRuntimeSummary();
+    syncThinkingAvailability();
+    saveUserPreferences(localStorage, studio);
+    root.querySelector(studio.settingsProvider === "ollama" ? "[data-ollama-context-input]" : '[data-runtime-toggle="context"]').focus();
   });
   root.querySelectorAll("[data-runtime-toggle]").forEach((button) => button.addEventListener("click", (event) => {
     event.preventDefault();
@@ -3764,10 +4119,6 @@ function createStudio() {
   syncRuntimeSummary();
   root.querySelectorAll("[data-system-prompt-profile]").forEach((button) => button.addEventListener("click", () => {
     setSystemPromptProfile(button.dataset.systemPromptProfile);
-    setSystemPromptEditorOpen(true);
-  }));
-  root.querySelectorAll("[data-system-prompt-back]").forEach((button) => button.addEventListener("click", () => {
-    setSystemPromptEditorOpen(false);
   }));
   root.querySelectorAll("[data-music-system-prompt-profile]").forEach((button) => button.addEventListener("click", () => {
     setMusicSystemPromptProfile(button.dataset.musicSystemPromptProfile);
@@ -3779,32 +4130,25 @@ function createStudio() {
   root.querySelector("[data-music-system-prompt-toggle]").addEventListener("click", () => {
     setMusicSystemPromptExpanded(!studio.musicSystemPromptExpanded);
   });
-  root.querySelectorAll("[data-system-prompt]").forEach((textarea) => textarea.addEventListener("input", () => {
-    const profile = textarea.dataset.systemPrompt;
-    const defaultPrompt = studio.systemPromptDefaults[profile] || "";
-    if (textarea.value === defaultPrompt) delete studio.customSystemPrompts[profile];
-    else studio.customSystemPrompts[profile] = textarea.value;
-    saveCustomSystemPrompts(localStorage, studio.customSystemPrompts);
-    const custom = Object.hasOwn(studio.customSystemPrompts, profile);
-    const status = root.querySelector(`[data-system-prompt-status="${profile}"]`);
-    const summaryStatus = root.querySelector(`[data-system-prompt-summary-status="${profile}"]`);
-    if (status) status.textContent = custom ? "Custom" : "Default";
-    if (summaryStatus) summaryStatus.textContent = custom ? "Custom" : "Default";
-    root.querySelector(`[data-system-prompt-reset="${profile}"]`).hidden = !custom;
-    root.querySelector(`[data-system-prompt-count="${profile}"]`).textContent = `${textarea.value.length.toLocaleString()} / 8,000`;
-    resizeSystemPromptEditor(textarea);
-    syncMusicSystemPromptSummary();
+  root.querySelectorAll("[data-system-prompt]").forEach(textarea => textarea.addEventListener("input", () => editSystemPrompt(textarea)));
+  root.querySelectorAll("[data-system-prompt-save]").forEach(button => button.addEventListener("click", () => {
+    const textarea = button.closest("[data-system-prompt-panel]").querySelector("textarea");
+    commitSystemPrompt(textarea);
+    textarea.focus({preventScroll:true});
+  }));
+  root.querySelectorAll("[data-system-prompt-cancel]").forEach(button => button.addEventListener("click", () => {
+    const profile = button.dataset.systemPromptCancel;
+    promptEdits(studio.customSystemPrompts).delete(profile);
+    syncSystemPromptEditor(profile);
+    button.closest("[data-system-prompt-panel]").querySelector("textarea").focus({preventScroll:true});
   }));
   root.querySelectorAll("[data-system-prompt-reset]").forEach((button) => button.addEventListener("click", () => {
     const profile = button.dataset.systemPromptReset;
-    delete studio.customSystemPrompts[profile];
-    saveCustomSystemPrompts(localStorage, studio.customSystemPrompts);
-    syncSystemPromptEditor(profile);
-    showToast("System Prompt reset", profile === "music3"
-      ? "Music 3 Caption is using its built-in system prompt."
-      : profile === "music3_lyrics"
-      ? "Music 3 Lyrics is using its built-in system prompt."
-      : `H3 Prompt Writer is using its default ${profile} instructions.`);
+    const textarea = button.closest(".h3ps-system-prompt-panel").querySelector("textarea");
+    textarea.value = studio.systemPromptDefaults[profile];
+    editSystemPrompt(textarea);
+    textarea.focus({preventScroll:true});
+    if (!button.closest("[data-settings-view]")) showToast("System Prompt reset", "The built-in prompt is active.");
   }));
   root.querySelector("[data-thinking]").addEventListener("change", (event) => {
     studio.thinking = event.target.checked;
@@ -3831,9 +4175,7 @@ function createStudio() {
     saveUserPreferences(localStorage, studio);
   });
 
-  root.querySelectorAll("[data-provider-option]").forEach((button) => button.addEventListener("click", () => {
-    selectSettingsProvider(button.dataset.providerOption);
-  }));
+  bindSettingsNavigation(root, visitSettings);
   root.querySelector("[data-model-refresh]").addEventListener("click", async () => {
     await refreshModels();
     const count = localModels().length;
@@ -3889,6 +4231,7 @@ function createStudio() {
     if (ollamaAddModel) {
       studio.ollamaAddModelOpen = !studio.ollamaAddModelOpen;
       renderInferenceSettings();
+      root.querySelector("[data-ollama-add-model]")?.focus({preventScroll:true});
       return;
     }
     const copyDirectRuntimeCommand = event.target.closest("[data-copy-direct-runtime-command]");
@@ -3924,6 +4267,12 @@ function createStudio() {
     }
   });
   root.querySelector("[data-provider-detail]").addEventListener("change", (event) => {
+    if (event.target.matches("[data-ollama-tier]")) {
+      studio.ollamaTier = event.target.value;
+      renderInferenceSettings();
+      root.querySelector("[data-ollama-tier]")?.focus({preventScroll:true});
+      return;
+    }
     const apiModel = event.target.closest("[data-api-model]");
     if (apiModel) {
       const model = studio.apiProviderModels.find((item) => item.remote_model === apiModel.value);
@@ -3969,7 +4318,7 @@ function createStudio() {
     menu.hidden = !menu.hidden;
   });
   root.querySelector(".h3ps-input-panel").addEventListener("scroll", () => setOtherModelsPopover(false));
-  root.querySelector("[data-settings-view]").addEventListener("scroll", () => setOtherModelsPopover(false));
+  root.querySelector("[data-settings-scroll]").addEventListener("scroll", () => setOtherModelsPopover(false));
   window.addEventListener("resize", () => {
     updateBriefCount();
   });
@@ -4019,7 +4368,7 @@ function createStudio() {
     saveCurrentModeDraft();
     showToast("Edits undone", "Restored the latest AI-generated prompt.");
   });
-  root.querySelector("[data-copy]").addEventListener("click", () => copyPromptText(root.querySelector("[data-output]").value, studio.mode === "Music3"));
+  root.querySelector("[data-copy]").addEventListener("click", () => copyPromptText(root.querySelector("[data-output]").value, studio.mode === "Music3" ? "caption" : "prompt"));
   root.querySelector("[data-output]").addEventListener("input", () => {
     syncModifiedState();
     renderPromptHighlights();
@@ -4087,8 +4436,19 @@ function createStudio() {
     refresh: () => { syncWorkspace(); renderMedia(studio.mode); },
     clearMedia: () => clearCurrentMedia(),
     settled: (status) => studio.desktopNotifications.notify(status === "complete" ? "Sequence generation finished." : "Sequence needs attention. Open Writer for details."),
-    error: (error) => showToast("Sequence", error.message, error.details || null, null, sequenceNotificationOptions(error)),
-    copy: (text) => copyPromptText(text),
+    error(error) {
+      const chunk = error.chunkId && Array.from(root.querySelectorAll("[data-chunk]")).find(el => el.dataset.chunk === error.chunkId);
+      const note = chunk?.querySelector("[data-seq-attention]");
+      const action = note ? { label:"Review chunk", onClick() {
+        if (!note.isConnected || note.hidden) return;
+        note.open = true;
+        note.scrollIntoView({block:"center"});
+        focusAvailableControl(note.querySelector("summary"));
+      } } : null;
+      showToast("Sequence", error.message, error.details || null, action,
+        {...sequenceNotificationOptions(error), tone:error.severity === "warning" ? "warning" : "error"});
+    },
+    copy: (text) => copyPromptText(text, "sequence", null),
     insert: (editor, reference) => insertReferenceAtCaret(editor, reference, editor.selectionStart),
   });
   syncWorkspace();
@@ -4098,7 +4458,7 @@ function createStudio() {
   syncSystemPromptEditors();
   setMusicSystemPromptProfile(studio.musicSystemPromptProfile);
   studio.book = createWriterWorkspace({
-    studio, icon, escape:escapeHtml, uid:createSessionId, toast:showToast, fields:currentDraftFields,
+    studio, icon, escape:escapeHtml, uid:createSessionId, toast:showToast, dismiss:hideToast, fields:currentDraftFields,
     hasCanvas:HOST_CAPABILITIES.workflowMedia,
     history:createBookHistory, queue:createBookQueue, inference:workInference(), brief:currentBriefTextarea, copy:copyPromptText,
     clearPrompts:clearCurrentPrompts, clearMedia:clearCurrentMedia,
@@ -4108,8 +4468,10 @@ function createStudio() {
       syncRuntimeSummary(); syncSystemPromptEditors();
     },
   });
+  studio.briefSizes = new Map(Array.from(root.querySelectorAll("[data-video-brief], [data-image-brief]"),
+    field => [field, bindCreativeBriefSize(field, () => studio.book.storage.viewScope, localStorage)]));
   studio.bookLoaded = studio.book.open();
-  studio.bookLoaded.then(refreshModels);
+  studio.discovery = studio.bookLoaded.then(refreshModels);
   return studio;
 }
 
@@ -4205,6 +4567,7 @@ function closeStudio() {
   setSettingsOpen(false, false);
   setOtherModelsPopover(false);
 
+  if (studio.root.querySelector("[data-h3ps-toast].is-visible")) hideToast();
   modal.removeAttribute("aria-modal");
   modal.hidden = true;
   modal.inert = true;
@@ -4338,11 +4701,32 @@ document.addEventListener("keydown", (event) => {
   if (!studio?.root.classList.contains("is-open")) return;
   const openComposer = studio.root.querySelector(".h3ps-composer.is-open");
   const openEditor = studio.root.querySelector(".h3ps-media-editor.is-open");
+  const toast = studio.root.querySelector("[data-h3ps-toast].is-visible");
+  if (event.key === "Escape" && toast?.contains(event.target)) {
+    event.preventDefault();
+    hideToast();
+    return;
+  }
   if (event.key === "Tab") {
     const openPopover = studio.root.querySelector("[data-other-models-popover]:not([hidden])");
     const focusScope = openEditor?.querySelector(".h3ps-ed-dialog") || openComposer?.querySelector(".h3ps-cmp-dialog") || openPopover || studio.root.querySelector(".h3ps-modal");
     const focusable = Array.from(focusScope.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'))
       .filter((element) => element.getClientRects().length && !element.closest("[hidden]"));
+    if (toast && !openPopover) {
+      const controls = Array.from(toast.querySelectorAll("button, summary")).filter(el => !el.closest("[hidden]"));
+      // The fixed notice is a sibling of the modal, not a row in its layout.
+      if (!event.shiftKey && document.activeElement === focusable.at(-1)) {
+        event.preventDefault();
+        controls[0].focus();
+        return;
+      }
+      if (event.shiftKey && document.activeElement === controls[0] && focusable.length) {
+        event.preventDefault();
+        focusable.at(-1).focus();
+        return;
+      }
+      focusable.push(...controls);
+    }
     if (focusable.length) {
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
@@ -4381,10 +4765,20 @@ document.addEventListener("keydown", (event) => {
       toggle?.focus();
     } else if (runtimeMenu) setRuntimeMenuOpen(runtimeMenu.dataset.runtimeMenu, false, true);
     else if (!studio.root.querySelector("[data-other-models-popover]").hidden) setOtherModelsPopover(false);
+    else if (toast) hideToast();
     else if (studio.root.classList.contains("is-settings-open")) setSettingsOpen(false);
     else if (studio.book?.escape()) return;
     else if (studio.fullscreen) setFullscreen(false);
     else closeStudio();
+  }
+  if (studio.root.classList.contains("is-settings-open") && (event.ctrlKey || event.metaKey)) {
+    if (event.key === "Enter") event.preventDefault();
+    if (studio.settingsPane === "prompts" && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      event.stopPropagation();
+      studio.root.querySelector(`[data-system-prompt-save="${studio.settingsPromptProfile}"]`)?.click();
+    }
+    return;
   }
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();

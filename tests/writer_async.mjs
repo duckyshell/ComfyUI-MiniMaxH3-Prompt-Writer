@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
+import { Window } from "happy-dom";
 import test from "node:test";
 
 const source = await readFile(process.env.H3_WRITER_SOURCE || new URL("../web/main.js", import.meta.url), "utf8");
@@ -22,6 +23,85 @@ function controller(names, dependencies) {
   }
   return context;
 }
+
+// Exercise the real notice renderer without browser permissions or a clipboard.
+test("Copy, Undo and late upload completion share one bottom slot without racing", async () => {
+  const window = new Window(), { document } = window;
+  try {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const markup = source.slice(source.indexOf('<div class="h3ps-toast"'), source.indexOf('  document.body.appendChild(root);')).trim();
+    root.innerHTML = '<textarea data-output></textarea><button data-copy><span data-copy-feedback></span></button>'
+      + markup.replace(/\$\{icon\([^}]+\)\}/g,"").replace(/`;$/, "");
+    const find = selector => root.querySelector(selector);
+    const toast = find("[data-h3ps-toast]");
+    const timers = new Map(), holds = [];
+    let id = 0, writes = 0;
+    const api = controller(["showToast", "hideToast", "copyPromptText"], {
+      studio:{root}, document,
+      navigator:{clipboard:{writeText:async () => { writes++; }}},
+      setTimeout(fn,ms) { timers.set(++id,{fn,ms}); return id; },
+      clearTimeout:key => timers.delete(key),
+      setInterval() {}, clearInterval() {},
+    });
+    const owner = Symbol("upload");
+    api.showToast("Processing media","Preparing…",null,null,{sticky:true,owner});
+    assert.ok([...timers.values()].every(t => t.ms === 0));
+    const undo = {label:"Undo",onClick:() => api.showToast("Restored","")};
+    api.showToast("Tab closed","First",null,undo,{tabClosed:true,durationMs:15000,onHold:value => holds.push(value)});
+    api.hideToast(owner);
+    await api.copyPromptText("Keep Undo");
+    await api.copyPromptText("Repeated");
+    assert.equal(writes,2);
+    assert.equal(find("[data-copy-feedback]").textContent,"Copied");
+    assert.equal([...timers.values()].filter(t=>t.ms===2800).length,1);
+    assert.equal(find("[data-toast-title]").textContent,"Tab closed");
+    assert.equal(find("[data-toast-clock]").textContent,"15");
+    api.studio.toastClock.hold(true);
+    assert.ok([...timers.values()].every(t => t.ms <= 2800));
+    find("[data-toast-action]").click();
+    assert.deepEqual(holds,[true,false]);
+    assert.equal(find("[data-toast-title]").textContent,"Restored");
+    assert.ok(toast.classList.contains("is-visible"));
+    api.hideToast();
+    assert.equal(toast.inert,true);
+    api.navigator.clipboard.writeText = async () => { throw new Error("Denied"); };
+    await api.copyPromptText("Denied");
+    assert.equal(find("[data-toast-title]").textContent,"Copy failed");
+    api.navigator.clipboard.writeText = async () => {};
+    await api.copyPromptText("Retried");
+    assert.equal(toast.inert,true);
+  } finally { await window.happyDOM.close(); }
+});
+
+test("cancelled or superseded uploads dismiss only their own progress notice", async () => {
+  for (const cancelled of [true,false]) {
+    const pending = deferred(), notices = [], dismissed = [];
+    const studio = {sessionId:"initial",mode:"Reference",assets:[]};
+    const api = controller(["uploadFiles"], {
+      studio, uploadMedia:() => pending.promise,
+      showToast:(title,body,details,action,options) => notices.push({title,options}),
+      hideToast:owner => dismissed.push(owner),
+      renderMedia:() => assert.fail("stale upload rendered"),
+    });
+    const request = api.uploadFiles("Reference",[{}]);
+    if (cancelled) pending.resolve(Promise.reject(Object.assign(new Error("Cancelled"),{name:"AbortError"})));
+    else { studio.sessionId = "current"; pending.resolve({session_id:"initial",assets:[]}); }
+    await request;
+    assert.equal(notices.length,1);
+    assert.equal(notices[0].options.sticky,true);
+    assert.deepEqual(dismissed,[notices[0].options.owner]);
+  }
+});
+
+test("a successful result and a cleanup warning produce one bottom notice", () => {
+  const notices = [];
+  const api = controller(["generatedNotice"],{studio:{},showToast:(...args)=>notices.push(args)});
+  api.generatedNotice({lifecycle_warning:"Retry unloading the model.",total_seconds:8.6},false,"Reference");
+  assert.equal(notices.length,1);
+  assert.match(notices[0][1],/Prompt ready\. Retry unloading the model/);
+  assert.equal(notices[0][4].sticky,true);
+});
 
 test("upload completion renders the current mode, including replacement", async () => {
   for (const replacement of [null, "old"]) {
@@ -83,7 +163,7 @@ function refinementController(lyricsMode, pending) {
     },
   } };
   const api = controller([lyricsMode ? "submitLyricsRefinement" : "submitRefinement"], {
-    studio, prepareWriterRequest: async () => true, generationModeIsAvailable: () => true,
+    studio, prepareWriterRequest: async () => true, generationModeIsAvailable: () => true, validSingleDuration: () => true,
     markActiveWriterRequest() {}, clearActiveWriterRequest() {}, setGenerationState() {},
     vramHandoffCoordinator: { trackWriterRequest: (promise) => promise },
     refine: () => { started.resolve(); return pending.promise; },

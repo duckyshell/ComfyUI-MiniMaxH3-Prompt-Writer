@@ -65,7 +65,7 @@ export function createBookQueue(ctx) {
     button.disabled = !!job?.cancelled;
     refine.disabled = !!job;
     const next = active && !job ? "Queue refinement" : "Refine";
-    if (refine.textContent.trim() !== next) refine.innerHTML = icon("spark",13)+" "+next;
+    if (refine.textContent.trim() !== next) refine.innerHTML = icon("write",13)+" "+next;
     if (active || wasActive) {
       progress.hidden = !active;
       if (active) {
@@ -161,7 +161,7 @@ export function createBookQueue(ctx) {
         capture();
         const work = finishJob(ctx.book,entry,owner,result.prompt,api.meta(result));
         completed = true;
-        status.set(owner,{type:"done",title:work ? "Ready" : "New result in History",label:"✓"});
+        status.set(owner,{type:"done",title:work ? "Ready" : "New result in History",label:work ? "Ready" : "History"});
         if (work === current()) {
           studio.modeDrafts = clone(work.drafts);
           if (keyFor(work) === keyFor(entry)) {
@@ -215,7 +215,7 @@ export function createBookQueue(ctx) {
     if (ctx.book.interrupted) ctx.book.interrupted = ctx.book.interrupted.filter(t => t.id !== work.id);
     jobs.push(item);
     persist();
-    if (jobs.length > 1) toast("Added to queue",work.name);
+    // The tab position and footer already reflect the queue.
     pump();
   }
   return { sync, has, state, submit, interrupt,

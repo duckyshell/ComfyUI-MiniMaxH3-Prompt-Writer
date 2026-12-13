@@ -1,5 +1,5 @@
 import test from "node:test";
-import { frameLabel, tabLayout, tabWindow, workContents } from "../web/book_ui.js";
+import { audioWave, previewAsset, frameLabel, tabLayout, tabPage, tabWindow, workContents } from "../web/book_ui.js";
 import assert from "node:assert/strict";
 import { currentWork, newBook, freshWork, restoreChoice, mediaRefs, snapshot, fromSnapshot, fromTextDraft, matchingEntries } from "../web/writer_book.js";
 import { createBookStorage } from "../web/book_storage.js";
@@ -94,6 +94,81 @@ test("failed write leaves the newest text in the browser journal for recovery",a
   assert.equal(await first.write(b,true),false);
   assert.deepEqual(failures,["storage full"]);
   assert.deepEqual(await make().open(),b);
+});
+
+test("inline history removal targets only a confirmed record in the selected shelf", async () => {
+  const {Window} = await import("happy-dom");
+  const {createBookHistory} = await import("../web/book_history.js");
+  const win = new Window(), dom = win.document;
+  const previous = new Map(["window","document","ResizeObserver"].map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)]));
+  try {
+    Object.assign(globalThis,{window:win, document:dom, ResizeObserver:win.ResizeObserver});
+    dom.body.innerHTML = '<div class="h3ps-workspace"><div class="h3ps-output-panel"><div class="h3ps-output-toolbar"><b>Output</b><div class="h3ps-tabline"></div></div><div class="h3ps-output-mobile-toolbar"></div><textarea data-output></textarea><button data-copy></button></div><div class="h3ps-additional-settings"></div></div>';
+    const root = dom.body, q = sel => root.querySelector(sel);
+    const b = book(), w = currentWork(b);
+    w.media = [{mode:"Reference",type:"audio",filename:"sound.wav",version_key:"shared"}];
+    const a = snapshot(w,{uid}), other = snapshot(w,{uid});
+    b.recent = [a,other]; b.saved = [snapshot(w,{uid})];
+    // Use local constructors so the same assertions hold in the owner's time zone and CI.
+    a.time = +new Date(2020,0,9,20,56);
+    b.saved[0].time = +new Date(2020,0,10,0,4);
+    let writes = 0;
+    const history = createBookHistory({host:{studio:{root},icon:()=>"",escape:String},storage:{},
+      book:b, visible:()=>true, ready:()=>true, changed:()=>writes++, thumbnails(){}});
+    const arm = '[data-history="arm"]', erase = '[data-history="erase"]';
+    for (const section of ["recent","saved"]) {
+      history.open(section);
+      const n = writes;
+      const [date,hour] = section === "recent" ? ["09.01.2020","20:56"] : ["10.01.2020","00:04"];
+      assert.equal(q(".h3ps-history-list h4").textContent,date);
+      assert.equal(q(".h3ps-history-item time").textContent,hour);
+      assert.equal(q(".h3ps-history-item time").title,date+" · "+hour);
+      q(arm).click();
+      assert.equal(q(erase).hidden,false);
+      assert.equal(q(".h3ps-history-detail"),null);
+      assert.equal(history.escape(),true);
+      assert.equal(q(erase).hidden,true);
+      q(arm).click();
+      assert.equal(dom.activeElement,q(arm));
+      assert.equal(q(arm).getAttribute("aria-label"),"Cancel deletion");
+      assert.equal(q(arm).nextElementSibling,q(erase));
+      q(arm).click(); // Re-activating the focused button by keyboard cancels.
+      assert.equal(q(erase).hidden,true);
+      assert.equal(writes,n);
+      q(arm).click();q(erase).click();
+      assert.equal(writes,n+1);
+      assert.deepEqual(b.recent,[other]);
+      assert.equal(b.saved.length,section==="recent" ? 1 : 0);
+      assert.equal(w.media[0].version_key,"shared");
+    }
+    const titles = ["Shot 10","Moon","Shot 2"];
+    const names = () => Array.from(root.querySelectorAll("[data-history-entry] strong"),e=>e.textContent);
+    for (const section of ["recent","saved"]) {
+      // The newest entry deliberately comes last in natural name order.
+      const original = titles.map((name,i)=>({...snapshot(w,{uid}),name,time:+new Date(2020,0,9-i,12)}));
+      const beforeSearch = writes;
+      b[section] = original.slice();
+      history.open(section);
+      assert.equal(q('[data-history="sort"]'),null);
+      assert.deepEqual(names(),titles);
+      const search = q("[data-history-search]");
+      search.value = "sHoT";
+      search.dispatchEvent(new win.Event("input"));
+      assert.deepEqual(names(),["Shot 10","Shot 2"]);
+      assert.deepEqual(Array.from(root.querySelectorAll(".h3ps-history-list h4"),e=>e.textContent),
+        ["09.01.2020","07.01.2020"]);
+      assert.deepEqual(b[section],original);
+      assert.equal(writes,beforeSearch);
+      q(arm).click();q(erase).click();
+      assert.equal(writes,beforeSearch+1);
+      assert.deepEqual(b[section],[original[1],original[2]]);
+      history.open(section);
+      assert.deepEqual(names(),["Moon","Shot 2"]);
+    }
+  } finally {
+    for (const [k,d] of previous) if (d) Object.defineProperty(globalThis,k,d); else delete globalThis[k];
+    await win.happyDOM.close();
+  }
 });
 
 test("Saved snapshots are immutable and brief-only templates do not keep media",() => {
@@ -231,6 +306,65 @@ test("tab overflow reserves controls before placement and does not change the cl
         if (width>=row) assert.equal(tabLayout(n-1,width,ideal,72).overflow,false);
         if (width>=ideal+72) assert.equal(slot,ideal);
       }
+    }
+  }
+});
+
+test("history uses the panel wave only for audio, never over a visual or missing visual", () => {
+  const song={type:"audio",version_key:"wave"};
+  const noPreview={type:"image"}, clip={type:"video",version_key:"poster"};
+  assert.equal((audioWave().match(/<i>/g)||[]).length,9);
+  assert.equal(previewAsset([song]),song);
+  assert.equal(previewAsset([song,noPreview]),noPreview);
+  assert.equal(previewAsset([noPreview,song,clip]),clip);
+  assert.equal(previewAsset([clip,song]),clip);
+  assert.equal(previewAsset([]),undefined);
+});
+
+test("History remembers just a valid section per book scope, even across reload", async () => {
+  const storage=store();
+  const writer=async scope=>{
+    const db=createBookStorage({storage,uid,request:async()=>({revision:0,book:null,scope})});
+    await db.open(); return db;
+  };
+  const initial=await writer("first");
+  assert.equal(initial.historySection,"recent");
+  initial.historySection="saved";
+  initial.historySection="details";
+  assert.equal((await writer("first")).historySection,"saved");
+  assert.equal((await writer("other")).historySection,"recent");
+  (await writer("first")).historySection="recent";
+  assert.equal((await writer("first")).historySection,"recent");
+  const noRoom=await writer("quota");
+  storage.setItem=()=>{throw Error("full")};
+  noRoom.historySection="saved";
+  assert.equal(noRoom.historySection,"saved");
+});
+
+test("overflow arrows page across every tab, without an extra step or cropped neighbors", () => {
+  for (const n of [1,2,8,9,12,23]) {
+    const slots = Array(n).fill(157);
+    for (const available of [100,157,317,476,477,637,820]) {
+      let [first,end] = tabWindow(slots,0,available);
+      assert.equal(tabPage(first,end,n,-1),null);
+      const reached = new Set();
+      for (let steps=0;steps<n;steps++) {
+        for (let j=first;j<end;j++) reached.add(j);
+        if (end===n) break;
+        assert.equal(tabPage(first,end,n,1,true),n-1);
+        const i = tabPage(first,end,n,1);
+        assert.equal(i,end);
+        [first,end] = tabWindow(slots,i,available,i);
+      }
+      assert.equal(reached.size,n);
+      assert.equal(tabPage(first,end,n,1),null);
+      for (let steps=0;first>0 && steps<n;steps++) {
+        assert.equal(tabPage(first,end,n,-1,true),0);
+        const i = tabPage(first,end,n,-1);
+        assert.ok(i>=0 && i<first);
+        [first,end] = tabWindow(slots,i,available,i);
+      }
+      assert.equal(first,0);
     }
   }
 });

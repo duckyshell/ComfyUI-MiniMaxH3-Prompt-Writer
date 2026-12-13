@@ -1,5 +1,6 @@
 import { observeWriterMedia, workspaceRequest } from "./api/h3studio.js";
 import { createBookStorage } from "./book_storage.js";
+import { updateDuration } from "./writer_controls.js";
 import { createBookTabs } from "./book_tabs.js";
 import { availableVideoMode } from "./studio_state.js";
 import { clone, currentWork, freshWork, fromTextDraft, keyFor, mediaRefs, newBook, restoreChoice, spaceFor } from "./writer_book.js";
@@ -12,11 +13,7 @@ export function createWriterWorkspace(host) {
   const find = sel => root.querySelector(sel);
   const panel = find(".h3ps-input-panel");
   const output = find("[data-output]");
-  const warning = document.createElement("button");
-  warning.type = "button";
-  warning.className = "h3ps-book-warning";
-  warning.hidden = true;
-  panel.prepend(warning);
+  let saveProblem;
   let book, switching = false, opening = true, undoTimer, failedOpen = false;
   const current = () => currentWork(book);
   const group = () => book.groups[book.space];
@@ -24,7 +21,7 @@ export function createWriterWorkspace(host) {
   const status = new Map();
   const storage = createBookStorage({
     uid, storage:localStorage, request:workspaceRequest,
-    onError:problem, onSaved:() => { if (!failedOpen && studio.assets.every(a => a.version_key)) warning.hidden = true; },
+    onError:problem, onSaved:() => { if (!failedOpen && studio.assets.every(a => a.version_key)) resolved(); },
   });
   const tabs = createBookTabs({ root, icon, escape, thumbnails, select:id => activate(book.space,id), action,
     rename(id,name) { group().tabs.find(t => t.id === id).name = name; changed(true); } });
@@ -40,30 +37,39 @@ export function createWriterWorkspace(host) {
   // a tab or searches History. Preserve the host shortcut in the editor.
   root.addEventListener("keydown",event => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey) &&
-        event.target.closest(".h3ps-tabline,.h3ps-work-menu,.h3ps-history,.h3ps-book-meter,.h3ps-history-toggle,.h3ps-history-save,.h3ps-brief-bookmark")) {
+        event.target.closest(".h3ps-tabline,.h3ps-work-menu,.h3ps-history,.h3ps-book-meter,.h3ps-history-toggle,.h3ps-history-save")) {
       event.stopPropagation();
     }
   });
 
+  // Dismissing a notice is not an acknowledgement from storage. Keep the
+  // failure available to Save, even after the tab changes.
   function problem(error) {
-    warning.hidden = false;
-    warning.innerHTML = icon("refresh",15) + " Changes not saved · Retry";
-    warning.title = error.message;
-    toast("Writer not saved", error.message, null, { label:"Retry", onClick:retry }, {durationMs:12000});
+    saveProblem = error;
+    toast(failedOpen ? "Writer could not open" : "Changes not saved", "Keep this tab open.",
+      error.message, {label:"Retry", onClick:retry}, {owner:"storage", sticky:true, tone:"error"});
+  }
+  function resolved() {
+    if (!saveProblem) return;
+    saveProblem = null;
+    host.dismiss("storage");
   }
 
   async function retry() {
     if (failedOpen) return open();
     try {
       await storage.pin(studio.sessionId,studio.assets);
-      await changed(true);
+      if (await changed(true)) toast("Changes saved", "", null, null, {passive:true});
     } catch (error) { problem(error); }
   }
-  warning.onclick = retry;
 
-  function ready() {
-    if (opening || switching || storage.busy || studio.requestBusy || failedOpen) {
-      toast("Please wait",failedOpen ? "Retry opening Writer storage first." : "Finish the current operation before switching work.");
+  function ready(forSave = false) {
+    if (opening || switching || storage.busy || studio.requestBusy) {
+      toast("Please wait", "Finish the current operation before switching work.");
+      return false;
+    }
+    if (failedOpen || (forSave && saveProblem)) {
+      problem(saveProblem);
       return false;
     }
     if (studio.assets.some(a => !a.version_key)) {
@@ -177,9 +183,8 @@ export function createWriterWorkspace(host) {
       studio.durationSeconds = work.duration;
       studio.aspectRatio = work.ratio;
       studio.aspectControl.update(work.ratio);
-      const slider = find("[data-duration-slider]");
-      slider.value = String(work.duration);
-      slider.dispatchEvent(new Event("input"));
+      // Reading a pre-limit work must not clamp and write the slider value into it.
+      updateDuration(root,work.duration);
       host.refine(false);
       if (work.sequence) studio.sequence.loadDraft(clone(work.sequence), work.inSequence);
       else studio.sequence.setActive(false);
@@ -231,11 +236,18 @@ export function createWriterWorkspace(host) {
   function remember(work, title, detail, index = group().tabs.findIndex(t => t.id === work.id)) {
     capture();
     const after = group().tabs.find(t => t.id === work.id);
-    book.undo = { space:book.space, work, index, title, after:after ? JSON.stringify(after) : null, until:Date.now()+15000 };
-    clearTimeout(undoTimer);
-    undoTimer = setTimeout(() => { book.undo = null; changed(true); }, 15000);
+    const entry = book.undo = { space:book.space, work, index, title, after:after ? JSON.stringify(after) : null };
+    // Pause the real restore deadline as well as the visible countdown.
+    function onHold(held, remaining) {
+      if (book.undo !== entry) return;
+      clearTimeout(undoTimer);
+      if (held) return;
+      entry.until = Date.now() + remaining;
+      undoTimer = setTimeout(() => { book.undo = null; changed(true); }, remaining);
+    }
+    onHold(false,15000);
     changed(true);
-    toast(title,detail,null,{label:"Undo",onClick:undo},{durationMs:15000});
+    toast(title,detail,null,{label:"Undo",onClick:undo},{durationMs:15000,tabClosed:!after,onHold});
   }
 
   async function undo() {
@@ -303,12 +315,12 @@ export function createWriterWorkspace(host) {
       book.jobs = [];
       book.undo = null;
       await apply(book.space,current());
-      observeWriterMedia(storage.mutation);
+      observeWriterMedia((id,run) => id === studio.sessionId ? storage.mutation(id,run) : run());
       if (interrupted.length) {
         for (const job of interrupted) status.set(job.id,{ type:"error", label:"!", title:"Interrupted · not resubmitted" });
         toast("Writer restarted","Unfinished requests were not sent again. Review marked tabs before generating.");
       }
-      warning.hidden = true;
+      resolved();
     } catch (error) {
       failedOpen = true;
       problem(error);

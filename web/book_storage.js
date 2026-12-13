@@ -3,7 +3,7 @@
 const PROFILE = "h3ps.book.profile.v2";
 
 export function createBookStorage({ storage, uid, request, onError, onSaved }) {
-  let profile, journal, revision, epoch, pending, inflight, timer, last = "", busy = 0, failed;
+  let viewScope, sectionKey, section, profile, journal, revision, epoch, pending, inflight, timer, last = "", busy = 0, failed;
   const call = (action, data = {}) => request({ action, profile, ...data });
 
   function recovery() {
@@ -19,7 +19,13 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
     const result = await call("read");
     revision = result.revision;
     epoch = result.epoch;
-    journal = `${PROFILE}.pending.${result.scope || profile}`;
+    viewScope = result.scope || profile;
+    journal = `${PROFILE}.pending.${viewScope}`;
+    // This is a local view preference, not part of an exported draft. Scope
+    // it like the recovery journal so a different Comfy user starts fresh.
+    sectionKey = `${PROFILE}.history.${viewScope}`;
+    section = "recent";
+    try { if (storage.getItem(sectionKey) === "saved") section = "saved"; } catch { /* optional */ }
     const local = recovery();
     let book = result.book;
     if (local?.book && local.token !== result.token &&
@@ -97,6 +103,13 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
   }
 
   return { open, write, flush, pin, mutation, call, get busy() { return busy > 0; },
+    get viewScope() { return viewScope; },
+    get historySection() { return section || "recent"; },
+    set historySection(value) {
+      if (!sectionKey || !["recent","saved"].includes(value)) return;
+      section = value;
+      try { storage.setItem(sectionKey,value); } catch { /* keep the in-memory preference */ }
+    },
     async restore(assets,frozen = false) {
       if (!assets.length && !frozen) return { session_id:uid(),assets:[] };
       const result = await call("restore",{ assets, frozen });

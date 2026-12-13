@@ -41,6 +41,8 @@ def _media_line(asset: dict[str, Any]) -> str:
             detail += f", sampled frames at {times}"
     elif asset["type"] == "audio":
         detail += ", not analyzed by the local model; role must come only from the user's brief"
+    if asset.get("canvas_tag"):
+        detail += f", tagged {asset['canvas_tag']} on the canvas"
     return f"{asset.get('reference', asset['filename'])}: {asset['filename']} ({detail})"
 
 
@@ -274,6 +276,59 @@ def _assemble_image_prompt(body: dict[str, Any], *, refine: bool) -> dict[str, A
     }
 
 
+def node_instruction_mode(profile, assets):
+    """Choose the author's guide from all actual node media, never graph wires."""
+    # Existing workflows have no profile until the user picks one.
+    if profile is None:
+        profile = "reference" if assets else "standard"
+    audio_only = assets and all(asset["type"] == "audio" for asset in assets)
+    if profile == "reference":
+        if audio_only:
+            raise AssemblyError("AUDIO_REQUIRES_VISUAL_REFERENCE", "Add a picture or video to use reference audio.")
+        return "Reference"
+    if profile != "standard":
+        raise AssemblyError("INVALID_INSTRUCTIONS", "Select Standard or Reference instructions.")
+    if len(assets) > 2 or any(asset["type"] != "image" for asset in assets):
+        remedy = ("Choose Reference and add a picture or video to use audio." if audio_only
+                  else "Choose Reference to use more files, video or audio.")
+        raise AssemblyError("INCOMPATIBLE_NODE_MEDIA", "Standard accepts up to two images only. " + remedy)
+    return ("T2VA", "I2VA", "FL2VA")[len(assets)]
+
+
+def _video_manifest(body, session_id, mode):
+    if "node_instructions" not in body:
+        return STORE.manifest(session_id, mode)
+
+    # The node gallery is always Reference storage. Project public copies for
+    # this request only; never move, duplicate or relabel the stored originals.
+    assets = STORE.list(session_id)
+    if (any(a["mode"] != "Reference" for a in assets)
+            or [a["id"] for a in assets] != body.get("node_asset_ids")):
+        raise AssemblyError("NODE_MEDIA_CHANGED", "Node media changed. Check the files and their order, then retry.")
+    if any(a.get("status") == "needs_edit" for a in assets):
+        raise AssemblyError("TRIM_REQUIRED", "Trim the marked clip to 2–15 seconds and apply before generating.")
+    if node_instruction_mode(body["node_instructions"], assets) != mode:
+        raise AssemblyError("NODE_MODE_CHANGED", "The instruction or media selection changed. Try again.")
+    manifest = STORE.manifest(session_id, "Reference")
+    if mode != "Reference":
+        # The brief retains canvas <Picture N> tags. Check them against the
+        # gallery before applying the ordinary Writer's first/last-frame labels.
+        tagged = set()
+        for key, label in (("creative_brief", "Creative brief"), ("instruction", "Revision instruction")):
+            if isinstance(body.get(key), str):
+                _validate_reference_tags(body[key], manifest, "Reference", label)
+                tagged.update(canonical_reference_tags(body[key], "Picture"))
+        manifest["mode"] = mode
+        for asset in manifest["assets"]:
+            # Clarify tags used in the brief without changing the user’s text
+            # or inviting references in a frame-only prompt with no such tags.
+            if asset["reference"] in tagged:
+                asset["canvas_tag"] = asset["reference"]
+            asset["mode"] = mode
+        STORE._renumber(manifest["assets"], mode)
+    return manifest
+
+
 def assemble_request(body: dict[str, Any]) -> dict[str, Any]:
     mode = _required_text(body, "mode", "Mode")
     if mode == "H3Image":
@@ -319,7 +374,7 @@ def assemble_request(body: dict[str, Any]) -> dict[str, Any]:
     except ValueError as error:
         raise AssemblyError("INVALID_SESSION", "The media session ID is invalid.") from error
 
-    manifest = STORE.manifest(session_id, mode)
+    manifest = _video_manifest(body, session_id, mode)
     if not manifest["valid"]:
         raise AssemblyError("INVALID_MEDIA_MANIFEST", "The media manifest is not valid.", manifest["violations"])
 
@@ -415,10 +470,12 @@ def assemble_refinement(
     except ValueError as error:
         raise AssemblyError("INVALID_SESSION", "The media session ID is invalid.") from error
 
-    manifest = STORE.manifest(session_id, mode)
+    manifest = _video_manifest(body, session_id, mode)
     if not manifest["valid"]:
         raise AssemblyError("INVALID_MEDIA_MANIFEST", "The media manifest is not valid.", manifest["violations"])
-    context_source = cached_generation if cached_generation and cached_generation.get("mode") == mode else body
+    # A linked node may have changed frame order, brief or dimensions since its previous generation.
+    use_cached = "node_instructions" not in body and cached_generation and cached_generation.get("mode") == mode
+    context_source = cached_generation if use_cached else body
     duration, aspect_ratio, creative_brief = _validated_generation_context(context_source)
     _validate_reference_tags(creative_brief, manifest, mode, "Creative Brief")
     _validate_reference_tags(instruction, manifest, mode, "Revision instruction")

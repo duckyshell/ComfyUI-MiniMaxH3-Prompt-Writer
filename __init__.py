@@ -14,8 +14,10 @@ folder_paths.add_model_folder_path("LLM", str(LLM_MODELS_DIRECTORY), is_default=
 # Importing the route module registers the extension endpoints with ComfyUI.
 from .backend import routes as _routes  # noqa: E402,F401
 
-NODE_CLASS_MAPPINGS = {}
-NODE_DISPLAY_NAME_MAPPINGS = {}
+from .backend.writer_node import H3WriterMediaTray  # noqa: E402
+
+NODE_CLASS_MAPPINGS = {"H3WriterMediaTray": H3WriterMediaTray}
+NODE_DISPLAY_NAME_MAPPINGS = {"H3WriterMediaTray": "H3 Prompt Writer"}
 
 __version__ = VERSION
 

@@ -2,6 +2,10 @@ import { audioWave } from "./book_ui.js";
 import { createBookQueue } from "./book_queue.js";
 import { createBookHistory } from "./book_history.js";
 import { createWriterWorkspace } from "./writer_workspace.js";
+import { createCanvasCopy } from "./writer_node_copy.js";
+import { createNodeModels } from "./writer_node_models.js";
+import { installWriterNode } from "./writer_node.js";
+import { mediaBarrier } from "./writer_node_imports.js";
 import { referenceTextRemapper } from "./reference_labels.js";
 import { draftFile, draftFilename, parseDraft } from "./draft_files.js";
 import { createDesktopNotifications } from "./desktop_notifications.js";
@@ -307,6 +311,7 @@ function commitSystemPrompt(textarea) {
   else overrides[profile] = textarea.value;
   try {
     saveCustomSystemPrompts(localStorage, overrides);
+    refreshWriterNodes();
   } catch (error) {
     if (previous === undefined) delete overrides[profile];
     else overrides[profile] = previous;
@@ -445,6 +450,7 @@ const STYLE_MODULES = [
   "sequence",
   "workspace",
   "history",
+  "writer_node",
 ];
 
 function injectStyles() {
@@ -629,6 +635,8 @@ function renderImageInput() {
 function renderMedia(mode) {
   studio.book?.changed();
   mode = studio.sequence?.mediaMode(mode) ?? mode;
+  const send = studio.root.querySelector("[data-create-node]");
+  if (send) send.hidden = !!studio.sequence?.active || !["T2VA","Reference"].includes(mode);
   studio.floatingMedia?.refresh();
   if (mode === "H3Image") renderImageInput();
   else studio.root.querySelector("[data-image-media]").replaceChildren();
@@ -1214,6 +1222,7 @@ async function loadTextDraft(value) {
       if (value.content.instructions === null) delete studio.customSystemPrompts[profile];
       else studio.customSystemPrompts[profile] = value.content.instructions;
       saveCustomSystemPrompts(localStorage,studio.customSystemPrompts);
+      refreshWriterNodes();
       syncSystemPromptEditors();
     }
     showToast("Opened in a new tab", "Media is not included. Reattach and assign original references before generating.",
@@ -2662,6 +2671,7 @@ function selectModel(model, { preserveSettingsProvider = false } = {}) {
   setOtherModelsPopover(false);
   syncRuntimeSummary();
   syncThinkingAvailability();
+  refreshWriterNodes();
   saveUserPreferences(localStorage, studio);
   if (switchedToT2VA && !studio.preferencesRestoring) {
     showToast(
@@ -3189,6 +3199,7 @@ async function refreshModels() {
       { preserveSettingsProvider: studio.root.classList.contains("is-settings-open") },
     );
     studio.preferencesRestoring = false;
+    refreshWriterNodes();
     if (!studio.requestBusy && !studio.book?.queue?.busy) setGenerationState("idle", "", "");
     refreshGGUFRuntimeDiagnostics();
   } catch (error) {
@@ -3522,6 +3533,7 @@ function syncTheme() {
   studio.root.dataset.theme = studio.theme;
   studio.root.querySelector("[data-settings-theme]").value = studio.theme;
   studio.floatingMedia?.refresh();
+  refreshWriterNodes();
   const button = studio.root.querySelector("[data-theme-toggle]");
   if (!button) return;
   const light = studio.theme === "light";
@@ -3545,6 +3557,7 @@ function syncInterfaceSize() {
   studio.interfaceSize = size;
   studio.root.dataset.interfaceSize = size;
   studio.floatingMedia?.refresh();
+  refreshWriterNodes();
   const slider = studio.root.querySelector("[data-interface-size-range]");
   const output = studio.root.querySelector("[data-interface-size-value]");
   const button = studio.root.querySelector("[data-interface-size-toggle]");
@@ -3655,6 +3668,7 @@ function createStudio() {
                   ${supportsWorkflowMedia() ? `<button type="button" data-open-floating-media data-media-panel-action disabled title="Add media first"><strong>Media panel</strong><small>ADD TO WORKFLOW</small></button>` : ""}
                   <button type="button" data-open-composer disabled><strong>Compose</strong><small>Create collage</small></button>
                   <hr data-compose-separator>
+                  ${supportsWorkflowMedia() ? `<button type="button" data-create-node><strong>Send to canvas</strong><small>New Writer node</small></button>` : ""}
                   <button type="button" data-draft-save><strong>Save text draft</strong><small>Download JSON</small></button>
                   <button type="button" data-draft-load><strong>Load text draft</strong><small>Open JSON</small></button>
                   <input type="file" accept=".json,application/json" data-draft-file hidden>
@@ -3898,6 +3912,10 @@ function createStudio() {
   root.querySelector("[data-theme-toggle]").addEventListener("click", () => setTheme(studio.theme === "light" ? "dark" : "light"));
   root.querySelector("[data-settings-theme]").addEventListener("change", event => setTheme(event.target.value));
   root.querySelectorAll("[data-open-floating-media]").forEach(button => button.addEventListener("click", openFloatingMedia));
+  root.querySelector("[data-create-node]")?.addEventListener("click", () => {
+    setClearMenuOpen(false);
+    if (validSingleDuration()) sendToCanvas();
+  });
   root.querySelector("[data-open-composer]").addEventListener("click", (event) => openMediaComposer(event.currentTarget));
   root.querySelector("[data-interface-size-toggle]").addEventListener("click", () => {
     const menu = root.querySelector("[data-interface-size-menu]");
@@ -4788,6 +4806,45 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+const writerViews = new Map();
+const sendToCanvas = createCanvasCopy({
+  app, views:writerViews, studio:() => studio, draft:currentDraftFields, toast:showToast, close:closeStudio,
+  revision:() => workflowRevision,
+});
+// A node can discover models and run without creating a Writer session,
+// opening a book, or saving any of the user's workspace preferences.
+const nodeModels = createNodeModels({writer:() => studio, projectorChoices, refresh:refreshWriterNodes});
+const writerHost = {
+  beginImport:mediaBarrier(app, () => workflowRevision),
+  icon, assetGrid:(...args) => assetGrid(...args,false), models:nodeModels,
+  register(node,view) { writerViews.set(node,view); },
+  capture(node) {
+    // ComfyUI's mouseup snapshot precedes a DOM button's click; textareas
+    // use native undo and can be missed altogether until the next canvas edit.
+    if (!node.graph || (node.graph !== app.graph && node.graph !== app.rootGraph)) return;
+    const tracker = app.extensionManager?.workflow?.activeWorkflow?.changeTracker;
+    if (tracker?.captureCanvasState) tracker.captureCanvasState();
+    else tracker?.checkState?.();
+  },
+  remove(node) { writerViews.delete(node); },
+  async prepare(config,isCurrent) {
+    const ollamaHost = nodeModels.endpoint(config.key) || vramHandoffOllamaHost();
+    if (!vramHandoffIsEnabled() || config.family === "api" ||
+        (config.family === "ollama" && !isLocalOllamaHost(ollamaHost))) return;
+    const token = vramHandoffCoordinator.beginWriterAttempt();
+    await releaseComfyVramWhenIdle({
+      getStatus, freeComfyVram, ollamaHost,
+      isCurrent:() => isCurrent() && writerAttemptIsCurrent(token),
+      onStatus:status => { if (studio) updatePromptResidency(status); },
+    });
+    if (!writerAttemptIsCurrent(token)) throw Error("Run started. Generate again when the queue is free.");
+  },
+  track:request => vramHandoffCoordinator.trackWriterRequest(request),
+};
+function refreshWriterNodes() {
+  for (const view of writerViews.values()) view.refresh();
+}
+
 app.registerExtension({
   name: EXTENSION_NAME,
   settings: [{
@@ -4797,6 +4854,9 @@ app.registerExtension({
     defaultValue: false,
     onChange: onLauncherVisibilityChange,
   }],
+  beforeRegisterNodeDef(nodeType,nodeData) {
+    if (nodeData.name === "H3WriterMediaTray") installWriterNode(nodeType,writerHost);
+  },
   beforeConfigureGraph() { workflowRevision++; },
   commands: [{ id: "h3-prompt-studio.open", label: "Open H3 Prompt Writer", function: openStudio },
     { id: "h3-prompt-studio.media", label: "Prompt Writer media over workflow", function: openFloatingMedia }],

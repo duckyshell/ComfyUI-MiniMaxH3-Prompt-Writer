@@ -432,6 +432,21 @@ export function createBookHistory(ctx) {
   meter.innerHTML = `${glyph("disk",20)}<span>Local Writer data <b></b>
     <small>Only unused copies are removed. Your original files, tabs, history, Undo and queued work stay.</small>
     </span>${button("cleanup","Clean unused")}`;
+  const nodeMeter = document.createElement("div");
+  const nodePath = "input/h3_writer_media";
+  nodeMeter.className = "h3ps-node-meter";
+  nodeMeter.hidden = true;
+  nodeMeter.innerHTML = `${glyph("disk",20)}<span>Node media <b></b>
+    <small>Shared files count once. Edit them in the node, not in this folder.</small>
+    </span><button type="button" data-node-folder>Copy path</button>`;
+  const folder = nodeMeter.querySelector("button");
+  folder.title = nodePath;
+  folder.onclick = async event => {
+    if (!event.isTrusted) return;
+    try { await navigator.clipboard.writeText(nodePath); toast("Path copied",nodePath); }
+    catch { nodeMeter.querySelector("small").textContent = nodePath; }
+  };
+  meter.append(nodeMeter);
   q(".h3ps-additional-settings").append(meter);
   async function measure(clean = false) {
     try {
@@ -440,6 +455,8 @@ export function createBookHistory(ctx) {
       meter.querySelector("b").textContent = size(result.bytes);
       const summary = q("[data-settings-bytes]");
       if (summary) summary.textContent = result.node_bytes === null ? "" : size(result.bytes + (result.node_bytes || 0));
+      nodeMeter.hidden = result.node_bytes === undefined;
+      nodeMeter.querySelector("b").textContent = result.node_bytes == null ? "Unavailable" : size(result.node_bytes);
       if (clean) toast("Storage cleaned",size(result.freed)+" freed. Your work is unchanged.");
     } catch (error) { toast("Local storage",error.message); }
   }

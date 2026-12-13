@@ -33,6 +33,9 @@ from .system_prompts import SystemPromptError, system_prompt_for_mode
 from .version import VERSION
 from .sequence_routes import register_sequence_routes
 from .workspace_routes import register_workspace_routes
+from .writer_media import export_tray, restore_tray, read_snapshot
+from .writer_node import parse_state, checked_media, generate_from_snapshot, remember_model, remember_instructions
+from . import writer_receipts
 
 
 ROUTE_PREFIX = "/h3studio"
@@ -465,9 +468,11 @@ async def _prepare_generation_runtime(
 
 
 def _model_error_status(error: ModelError) -> int:
+    if error.code == "GENERATION_CANCELLED":
+        return 499
     if error.code == "MODEL_NOT_FOUND":
         return 404
-    if error.code == "INSUFFICIENT_FREE_VRAM":
+    if error.code in {"GENERATION_BUSY", "INSUFFICIENT_FREE_VRAM"}:
         return 409
     if error.code in {
         "EXTERNAL_SERVER_UNAVAILABLE",
@@ -522,6 +527,7 @@ async def _json_body(request: web.Request) -> dict[str, Any] | None:
 
 
 routes = PromptServer.instance.routes
+writer_receipts.register(PromptServer.instance)
 
 
 @routes.get(f"{ROUTE_PREFIX}/status")
@@ -577,7 +583,7 @@ async def get_status(request: web.Request) -> web.Response:
 async def get_models(_request: web.Request) -> web.Response:
     models, discovery = discover_models_with_diagnostics()
     return web.json_response({
-        "models": models,
+        "models": [remember_model(m) for m in models],
         "model_directory": discovery["roots"][0]["path"] if discovery["roots"] else "ComfyUI/models/LLM/",
         "setup": model_setup_catalog(),
         "discovery": discovery,
@@ -592,7 +598,7 @@ async def select_projector(request: web.Request) -> web.Response:
     model = await asyncio.to_thread(resolve_projector, body["model_id"], body["projector"])
     if model is None:
         return _error("INVALID_PROJECTOR", "The selected projector is no longer compatible or available. Refresh the model list.", status=400)
-    return web.json_response({"model": model})
+    return web.json_response({"model": remember_model(model)})
 
 
 @routes.post(f"{ROUTE_PREFIX}/runtime/gguf/diagnostics")
@@ -616,7 +622,7 @@ async def probe_external_server(request: web.Request) -> web.Response:
         model = await asyncio.to_thread(EXTERNAL_SERVER_BACKEND.probe_model, body)
     except ModelError as error:
         return _error(error.code, error.message, status=_model_error_status(error), details=error.details)
-    return web.json_response({"model": model})
+    return web.json_response({"model": remember_model(model)})
 
 
 @routes.get(f"{ROUTE_PREFIX}/ollama/status")
@@ -625,6 +631,8 @@ async def get_ollama_status(request: web.Request) -> web.Response:
         status = await asyncio.to_thread(OLLAMA_BACKEND.detect, request.query.get("host"))
     except ModelError as error:
         return _error(error.code, error.message, status=_model_error_status(error), details=error.details)
+    if "compatible_models" in status:
+        status = {**status, "compatible_models": [remember_model(m) for m in status["compatible_models"]]}
     return web.json_response(status)
 
 
@@ -642,6 +650,11 @@ async def probe_api_provider(request: web.Request) -> web.Response:
         result = await asyncio.to_thread(API_PROVIDER_BACKEND.probe, body)
     except ModelError as error:
         return _error(error.code, error.message, status=_model_error_status(error), details=error.details)
+    if isinstance(result, dict):
+        if result.get("model"):
+            result["model"] = remember_model(result["model"])
+        if result.get("models"):
+            result["models"] = [remember_model(m) for m in result["models"]]
     return web.json_response(result)
 
 
@@ -655,6 +668,11 @@ async def get_api_provider_models(request: web.Request) -> web.Response:
         result = await asyncio.to_thread(API_PROVIDER_BACKEND.list_models, connection_id)
     except ModelError as error:
         return _error(error.code, error.message, status=_model_error_status(error), details=error.details)
+    if isinstance(result, dict):
+        if result.get("model"):
+            result["model"] = remember_model(result["model"])
+        if result.get("models"):
+            result["models"] = [remember_model(m) for m in result["models"]]
     return web.json_response(result)
 
 
@@ -742,15 +760,22 @@ async def generate(request: web.Request) -> web.Response:
         code = error.code if isinstance(error, MediaError) else "GUIDE_LOAD_FAILED"
         return _error(code, str(error), status=500)
 
-    request_id = _claim_generation_request(body["session_id"])
-    if request_id is None:
-        return _error("GENERATION_BUSY", "Another H3 Prompt Writer request is already running.", status=409)
     try:
-        model, backend, runtime_plan = await _prepare_generation_runtime(body, assembled, request_id)
+        return web.json_response(await generate_prompt(body, assembled))
     except ModelError as error:
-        _release_generation_request(request_id)
         status = 499 if error.code == "GENERATION_CANCELLED" else _model_error_status(error)
         return _error(error.code, error.message, status=status, details=error.details)
+
+
+async def generate_prompt(body: dict[str, Any], assembled: dict[str, Any] | None = None, *, writer_key: str | None = None) -> dict[str, Any]:
+    """The same validated generation pipeline for HTTP, one-shot and graph execution."""
+    if assembled is None:
+        assembled = assemble_request(body)
+    request_id = _claim_generation_request(body.get("session_id"))
+    if request_id is None:
+        raise ModelError("GENERATION_BUSY", "Another H3 Prompt Writer request is already running.")
+    try:
+        model, backend, runtime_plan = await _prepare_generation_runtime(body, assembled, request_id)
     except BaseException:
         _release_generation_request(request_id)
         raise
@@ -763,7 +788,7 @@ async def generate(request: web.Request) -> web.Response:
         "request_started",
         request_id=request_id,
         operation="generate",
-        model={"id": model["id"], "name": model["name"], "family": model["family"], "format": model.get("format")},
+        model={"id": writer_key or model["id"], "name": model["name"], "family": model["family"], "format": model.get("format")},
         thinking=body.get("thinking", False),
         seed=body.get("seed"),
         unload_after=body.get("unload_after", True),
@@ -812,14 +837,14 @@ async def generate(request: web.Request) -> web.Response:
             input_sequence=debug_input_sequence if DEVELOPER_MODE else None,
             output=result["prompt"],
         )
-        return web.json_response({
+        return {
             "request_id": request_id,
             "model_id": model["id"],
             "thinking": body.get("thinking", False),
             "total_seconds": total_seconds,
             "peak_vram_mb": peak_vram_mb,
             **result,
-        })
+        }
     except ModelError as error:
         peak_vram_mb = vram_monitor.stop()
         write_event(
@@ -828,13 +853,87 @@ async def generate(request: web.Request) -> web.Response:
             operation="generate",
             total_seconds=round(time.perf_counter() - request_started, 3),
             peak_vram_mb=peak_vram_mb,
-            error={"code": error.code, "message": error.message, "details": error.details},
+            error={"code": error.code} if writer_key else {"code": error.code, "message": error.message, "details": error.details},
         )
-        status = 499 if error.code == "GENERATION_CANCELLED" else _model_error_status(error)
-        return _error(error.code, error.message, status=status, details=error.details)
+        raise
     finally:
         vram_monitor.stop()
         _release_generation_request(request_id)
+
+
+# All node mutations use the same lock as ordinary Writer uploads. Never
+# create another Comfy queue entry from inside the graph executor.
+@routes.post(f"{ROUTE_PREFIX}/writer-node/{{action}}")
+async def writer_node_action(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    if body is None:
+        return _error("INVALID_REQUEST", "Expected a JSON object.", status=400)
+    action = request.match_info["action"]
+    try:
+        if action == "instructions":
+            key = remember_instructions(body["profile"], body["model"], body["content"])
+            return web.json_response({"key": key})
+        if action in ("generate", "cancel"):
+            operation = parse_session_id(body.get("operation"))
+            if action == "cancel":
+                active = NODE_REQUESTS.get(operation)
+                return web.json_response({"cancelled": bool(active and active.cancel())})
+            if operation in NODE_REQUESTS:
+                return _error("GENERATION_BUSY", "Request already started.", status=409)
+            state = parse_state(body["state"])
+            async def one_shot():
+                assets = await asyncio.to_thread(checked_media, state)
+                return await generate_from_snapshot(state, assets, body["brief"], body["width"], body["height"])
+
+            task = asyncio.create_task(one_shot())
+            NODE_REQUESTS[operation] = task
+            try:
+                return web.json_response({"prompt": await task})
+            except asyncio.CancelledError:
+                return _error("GENERATION_CANCELLED", "Generation cancelled.", status=499)
+            finally:
+                NODE_REQUESTS.pop(operation, None)
+        if action not in ("export", "restore", "discard"):
+            return _error("INVALID_REQUEST", "Unknown operation.", status=400)
+        if not _claim_media_mutation():
+            return _error("GENERATION_BUSY", "Writer is busy. Finish its current operation and retry.", status=409)
+        try:
+            if action == "restore":
+                result, cancelled = await _run_thread_worker(restore_tray, body["items"])
+            elif action == "discard":
+                session = parse_session_id(body["session_id"])
+                for mode in ("Reference", "T2VA", "I2VA", "FL2VA"):
+                    _invalidate_generation_cache(session, mode)
+                _, cancelled = await _run_thread_worker(STORE.clear, session)
+                result = {"ok": True}
+            else:
+                session = parse_session_id(body["session_id"])
+                items, cancelled = await _run_thread_worker(export_tray, session)
+                result = {"items": items}
+            _propagate_worker_cancellation(cancelled)
+            return web.json_response(result)
+        finally:
+            _release_media_mutation()
+    except (AssemblyError, MediaError, ModelError) as error:
+        return _error(error.code, error.message, status=_model_error_status(error) if isinstance(error, ModelError) else 400)
+    except (TypeError, KeyError, ValueError, OSError) as error:
+        message = str(error) if isinstance(error, ValueError) else "Cannot read Writer inputs. Check the media and model."
+        return _error("WRITER_NODE_ERROR", message, status=400)
+
+
+@routes.get(f"{ROUTE_PREFIX}/writer-node/preview/{{snapshot}}")
+async def writer_node_preview(request: web.Request) -> web.StreamResponse:
+    try:
+        asset = await asyncio.to_thread(read_snapshot, request.match_info["snapshot"])
+        preview = asset.get("_preview_path") or asset.get("_prepared_path")
+        if preview and Path(preview).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+            return web.FileResponse(preview)
+    except (MediaError, OSError, TypeError, ValueError):
+        pass
+    raise web.HTTPNotFound()
+
+
+NODE_REQUESTS: dict[str, asyncio.Task] = {}
 
 
 @routes.post(f"{ROUTE_PREFIX}/cancel")

@@ -161,6 +161,37 @@ test("failed write leaves the newest text in the browser journal for recovery",a
   assert.deepEqual(await make().open(),b);
 });
 
+test("Node media copies the fixed relative path without a desktop request, or displays it when blocked",async t => {
+  const {Window} = await import("happy-dom");
+  const {createBookHistory} = await import("../web/book_history.js");
+  const win = new Window(), root = win.document.body;
+  const calls = [], notices = [], copied = [];
+  const globals = { window:win, document:win.document, ResizeObserver:win.ResizeObserver,
+    navigator:{clipboard:{writeText:text => { copied.push(text); }}} };
+  for (const [key,value] of Object.entries(globals)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis,key);
+    t.after(() => saved ? Object.defineProperty(globalThis,key,saved) : delete globalThis[key]);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+  }
+  t.after(() => win.close());
+  root.innerHTML = '<div class="h3ps-workspace"><div class="h3ps-output-panel"><div class="h3ps-output-toolbar"><b>Output</b><div class="h3ps-tabline"></div></div><div class="h3ps-output-mobile-toolbar"></div><textarea data-output></textarea><button data-copy></button></div><div class="h3ps-additional-settings"></div></div>';
+  const history = createBookHistory({host:{studio:{root},icon:()=>"",escape:String,toast:(...args)=>notices.push(args)},
+    storage:{call:action=>{ calls.push(action); return {bytes:0,node_bytes:2048}; }}});
+  await history.measure();
+  const button = root.querySelector("[data-node-folder]");
+  assert.equal(button.textContent,"Copy path");
+  assert.equal(button.title,"input/h3_writer_media");
+  assert.equal(root.querySelector(".h3ps-node-meter b").textContent,"2 KB");
+  await button.onclick({isTrusted:true});
+  assert.deepEqual(copied,["input/h3_writer_media"]);
+  assert.deepEqual(notices,[["Path copied","input/h3_writer_media"]]);
+  globals.navigator.clipboard = undefined;
+  await button.onclick({isTrusted:true});
+  assert.equal(root.querySelector(".h3ps-node-meter small").textContent,"input/h3_writer_media");
+  assert.deepEqual(calls,["storage"]);
+});
+
+
 test("inline history removal targets only a confirmed record in the selected shelf", async () => {
   const {Window} = await import("happy-dom");
   const {createBookHistory} = await import("../web/book_history.js");

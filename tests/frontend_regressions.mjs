@@ -1,4 +1,5 @@
 import "./writer_book.mjs";
+import "./writer_node.mjs";
 import "./focus_lifecycle.mjs";
 import "./api_sampling.mjs";
 import "./api_transport.mjs";
@@ -1377,6 +1378,11 @@ test("Reference defaults use plain Picture 1 and Video 1 text while canonical ta
   assert.match(mainSource, /const REFERENCE_DEFAULT_BRIEF = ["`][^"`]*Picture 1[^"`]*Video 1[^"`]*["`]/s);
   assert.doesNotMatch(mainSource.match(/const REFERENCE_DEFAULT_BRIEF = ["`][^"`]*["`]/s)?.[0] || "", /<Picture 1>|<Video 1>/);
   assert.match(skinSource, /\.h3ps-assets:has\(> \.h3ps-empty-drop:only-child\) \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+});
+
+test("canvas setup never opens or swaps the ordinary Writer",()=>{
+  assert.doesNotMatch(mainSource,/writerLinked|writerLink\.|data-linked-writer|writerRestoring|stageNodeModelChoice/);
+  assert.match(mainSource,/createNodeModels\(/);
 });
 
 test("Settings navigation preserves the active provider and isolates unsaved profile drafts", () => {

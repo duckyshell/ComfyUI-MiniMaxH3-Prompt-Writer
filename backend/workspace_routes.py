@@ -7,10 +7,12 @@ import hashlib
 import shutil
 from uuid import UUID
 
+import folder_paths
 from aiohttp import web
 from server import PromptServer
 
-from . import media
+from . import media, writer_media
+from .writer_storage import node_bytes
 from .workspaces import BookError, BookStore, RevisionConflict, profile_root
 
 
@@ -30,6 +32,11 @@ def register_workspace_routes(routes, host):
             elif action == "storage":
                 freed = await asyncio.to_thread(book.collect, force=True) if body.get("clean") is True else 0
                 result = {"bytes": await asyncio.to_thread(book.size), "freed": freed}
+                if callable(getattr(folder_paths, "get_input_directory", None)):
+                    try:
+                        result["node_bytes"] = await asyncio.to_thread(node_bytes, writer_media.tray_root())
+                    except OSError:
+                        result["node_bytes"] = None  # Do not hide or block ordinary Writer data.
             elif action == "preview":
                 path, suffix = await asyncio.to_thread(book.preview, body["key"])
                 return web.FileResponse(path, headers={"Content-Type": "image/png" if suffix == ".png" else "image/jpeg"})
@@ -74,11 +81,11 @@ def register_workspace_routes(routes, host):
             return web.json_response(result, headers={"Cache-Control": "no-store"})
         except media.MediaError as error:
             return host._media_error(error)
+        except RevisionConflict as error:
+            return host._error("WORKSPACE_CONFLICT", str(error), status=409, details={"reason": "revision"})
         except BookError as error:
             return host._error("WORKSPACE_CONFLICT", str(error), status=409)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return host._error("INVALID_WORKSPACE", "Invalid Writer data. The previous copy was kept.", status=400)
         except OSError:
             return host._error("WORKSPACE_IO", "Could not read or write local media. Check free space and folder permissions.", status=507)
-        except RevisionConflict as error:
-            return host._error("WORKSPACE_CONFLICT", str(error), status=409, details={"reason": "revision"})

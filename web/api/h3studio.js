@@ -111,3 +111,7 @@ export function writerMediaJob(run) {
   mediaQueue = request.catch(() => {});
   return request;
 }
+export function writerNodeRequest(action, payload) {
+  const run = () => post("/writer-node/" + action, payload, {timeoutMs:null});
+  return ["generate", "cancel", "instructions"].includes(action) ? run() : writerMediaJob(run);
+}

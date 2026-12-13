@@ -1,5 +1,12 @@
 # Standalone changelog
 
+## 0.1.12 - 2026-12-13
+
+- Added tabs and History for H3 Video and H3 Image. Reopen a draft with its media and edits, or save just the brief.
+- Queue prompt generation and refinement while you work in another tab.
+- Redesigned Settings and improved the light and dark themes.
+- Fixed a problem that could clear the selected local GGUF model after a reload.
+
 ## 0.1.11 - 2026-11-28
 
 - Added H3 Image for text-to-image and image edit prompts.

@@ -43,3 +43,43 @@ test("managed GGUF styles use the shared theme and type tokens", async () => {
   for (const [, token] of css.matchAll(/var\((--h3ps-[\w-]+)\)/g)) assert.ok(shared.includes(token + ":"), token);
   assert.match(css, /height: calc\(29px \* var\(--h3ps-interface-scale\)\)/);
 });
+
+test("empty Local GGUF labels are not model paths and Escape stays inside its menu", async t => {
+  const { Window } = await import("happy-dom");
+  const { startManagedGGUF } = await import("../h3_standalone/static/managed_gguf.js");
+  const win = new Window({settings:{disableCSSFileLoading:true}});
+  const globals = { document:win.document, MutationObserver:win.MutationObserver,
+    fetch:async () => ({ok:true,json:async () => ({config:{},discovery:{roots:[],files:[]}})}) };
+  for (const [key,value] of Object.entries(globals)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis,key);
+    t.after(() => saved ? Object.defineProperty(globalThis,key,saved) : delete globalThis[key]);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+  }
+  t.after(() => win.close());
+  document.body.innerHTML = `
+    <div data-provider-panel="direct">
+      <header class="h3ps-settings-section-heading"><strong></strong></header>
+      <div class="h3ps-installed-model-control">
+        <select data-installed-model><option>Scanning models…</option></select>
+      </div>
+    </div>`;
+  startManagedGGUF();
+  await new Promise(resolve => setImmediate(resolve));
+  const summary = document.querySelector("[data-lite-model-summary]");
+  assert.match(summary.textContent,/Choose an existing model GGUF/);
+  assert.equal(summary.title,"");
+  document.querySelector("[data-installed-model]").innerHTML = '<option value="models/A.gguf">Model A</option>';
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(summary.title,"models/A.gguf");
+  let escapes = 0;
+  document.addEventListener("keydown",() => escapes++);
+  const button = document.querySelector(".h3-lite-add-control button");
+  const escape = () => button.dispatchEvent(new win.KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+  button.click();
+  assert.equal(button.getAttribute("aria-expanded"),"true");
+  escape();
+  assert.equal(button.getAttribute("aria-expanded"),"false");
+  assert.equal(escapes,0);
+  escape();
+  assert.equal(escapes,1);
+});

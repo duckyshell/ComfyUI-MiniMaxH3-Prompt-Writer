@@ -1,18 +1,20 @@
-# H3 Prompt Writer Standalone v0.1.11
+# H3 Prompt Writer Standalone v0.1.12
 
 Standalone Windows version. ComfyUI is not required.
 
 ## Download
 
-Download **H3-Prompt-Writer-Standalone-Windows-v0.1.11.zip** from the release assets below.
+Download **H3-Prompt-Writer-Standalone-Windows-v0.1.12.zip** from the release assets below.
 
 Do not download **Source code (zip)** or **Source code (tar.gz)** for normal use.
 Do not install this package into ComfyUI `custom_nodes`.
 
 ## What's new
 
-- Added H3 Image for text-to-image and image edit prompts.
-- Added custom Ollama context sizes and clearer Sequence context guidance.
+- Added tabs and History for H3 Video and H3 Image. Reopen a draft with its media and edits, or save just the brief.
+- Queue prompt generation and refinement while you work in another tab.
+- Redesigned Settings and improved the light and dark themes.
+- Fixed a problem that could clear the selected local GGUF model after a reload.
 
 Start Standalone with `start.bat` first; the installed app needs the local server running at the same address.
 
@@ -41,4 +43,4 @@ libraries are not bundled.
 - Python 3.10 or newer, or `uv`
 - At least one configured provider
 
-Based on H3 Prompt Writer extension `0.4.9`.
+Based on H3 Prompt Writer extension `0.5.0`.

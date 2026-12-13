@@ -449,6 +449,11 @@ class ManagedGGUFController:
     def catalog(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         discovery = self.discover()
         model_items = [item for item in discovery["files"] if item["kind"] in {"model", "unknown"}]
+        # With no active runtime, the shared settings card displays the first
+        # model. Keep the explicit file choice ahead of that fallback.
+        selected = os.path.normcase(self.config()["selected_model"])
+        if selected:
+            model_items.sort(key=lambda item: os.path.normcase(item["path"]) != selected)
         models = [self._model_info(item) for item in model_items]
         diagnostics = {
             "roots": [

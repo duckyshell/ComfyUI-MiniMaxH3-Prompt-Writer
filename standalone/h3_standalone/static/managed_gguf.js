@@ -26,7 +26,9 @@ function element(tag, className, text) {
 }
 
 function currentModelPath() {
-  return document.querySelector("[data-installed-model]")?.value || currentState?.config?.selected_model || "";
+  // Placeholder options have a label but no explicit path.
+  const selected = document.querySelector("[data-installed-model]")?.selectedOptions[0];
+  return selected?.getAttribute("value") || currentState?.config?.selected_model || "";
 }
 
 function fileInfo(state, path) {
@@ -276,6 +278,10 @@ function syncModelControls(state) {
   const locationsMenu = actions.querySelector("[data-lite-locations-menu]");
   if (locationsButton && locationsMenu) renderLocationsMenu(state, locationsButton, locationsMenu);
 
+  syncModelSummary(panel, state);
+}
+
+function syncModelSummary(panel, state) {
   decorateModelOptions(state);
   const pair = selectedPair(state);
   const modelControl = panel.querySelector(".h3ps-installed-model-control");
@@ -475,10 +481,13 @@ function attach() {
     document.addEventListener("click", (event) => {
       if (!event.target.closest(".h3-lite-add-control")) closeMenus();
     });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") closeMenus();
-    });
   }
+  panel.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !panel.querySelector(".h3-lite-add-menu:not([hidden])")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeMenus();
+  });
   const refreshButton = document.querySelector("[data-model-refresh]");
   refreshButton?.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
@@ -487,7 +496,7 @@ function attach() {
   const modelSelect = panel.querySelector("[data-installed-model]");
   if (modelSelect) {
     new MutationObserver(() => {
-      if (currentState) decorateModelOptions(currentState);
+      if (currentState) syncModelSummary(panel, currentState);
     }).observe(modelSelect, { childList: true });
   }
   panel.addEventListener("change", (event) => {

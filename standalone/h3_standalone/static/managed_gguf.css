@@ -14,7 +14,13 @@
 }
 
 .h3-lite-section { display: grid; gap: 12px; }
-.h3-lite-section .h3ps-settings-section-heading { margin-bottom: 0; }
+.h3-lite-section .h3ps-settings-section-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 1em; margin-bottom: 0;
+}
+.h3-lite-section header > span { display: grid; gap: .25em; }
+.h3-lite-section header small,
+.h3-lite-section .h3ps-installed-model-source,
+.h3-lite-model-summary { color: var(--h3ps-muted); font-size: var(--h3ps-font-body-sm); line-height: 1.5; }
 .h3-lite-section header em {
   max-width: 58%; overflow: hidden; color: var(--h3ps-dim); font-size: var(--h3ps-font-control-sm);
   font-style: normal; text-overflow: ellipsis; white-space: nowrap;

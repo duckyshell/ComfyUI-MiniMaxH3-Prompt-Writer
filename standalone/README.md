@@ -2,9 +2,9 @@
 
 Use H3 Prompt Writer without ComfyUI.
 
-Current Standalone version: **0.1.11**
+Current Standalone version: **0.1.12**
 
-[Download H3 Prompt Writer Standalone v0.1.11](../../../releases/download/standalone-v0.1.11/H3-Prompt-Writer-Standalone-Windows-v0.1.11.zip)
+[Download H3 Prompt Writer Standalone v0.1.12](../../../releases/download/standalone-v0.1.12/H3-Prompt-Writer-Standalone-Windows-v0.1.12.zip)
 
 ## This is the Standalone version
 
@@ -31,7 +31,7 @@ not bundled.
 3. Open **Settings**, choose a provider, and select a model.
 
 On first launch, Standalone creates a private `.venv` beside the application and
-installs three small Python packages. Nothing is installed globally. Windows needs
+installs the required Python packages. Nothing is installed globally. Windows needs
 Python 3.10 or newer, or `uv`, unless a future release includes portable Python.
 
 The ZIP contains `data/settings.example.json`, not a live `settings.json`. Existing
@@ -84,7 +84,14 @@ H3_PROJECTOR="/path/to/mmproj.gguf" \
 
 Python 3.10 or newer is required. The Linux launcher has been tested on WSL2.
 
-## What's new in v0.1.9
+## What's new in v0.1.12
+
+- Added tabs and History for H3 Video and H3 Image. Reopen a draft with its media and edits, or save just the brief.
+- Queue prompt generation and refinement while you work in another tab.
+- Redesigned Settings and improved the light and dark themes.
+- Fixed a problem that could clear the selected local GGUF model after a reload.
+
+## Using Standalone
 
 - Install Writer as a browser app in a supported Chromium-based browser, with its own window and taskbar icon. Thanks to @kaalibro (#35).
 
@@ -191,6 +198,6 @@ From the repository root, build the portable package with:
 powershell -ExecutionPolicy Bypass -File scripts\build_standalone.ps1
 ```
 
-The result is `dist\H3-Prompt-Writer-Standalone-Windows-v0.1.11.zip`. It records the
+The result is `dist\H3-Prompt-Writer-Standalone-Windows-v0.1.12.zip`. It records the
 repository commit in `upstream\UPSTREAM_SNAPSHOT.txt` and excludes local settings,
 logs, models, `llama-server`, CUDA libraries, and test artifacts.

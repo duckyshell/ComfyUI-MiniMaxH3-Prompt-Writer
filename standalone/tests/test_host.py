@@ -204,6 +204,27 @@ class ManagedGGUFTest(unittest.TestCase):
             self.assertEqual(kinds[shard.name], "shard")
             self.assertEqual({Path(item["id"]).name for item in controller.catalog()[0]}, {model.name, unknown.name})
 
+    def test_settings_keep_the_selected_model_while_runtime_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first, second = root / "A.gguf", root / "B.gguf"
+            first.touch()
+            second.touch()
+
+            def open_controller():
+                return ManagedGGUFController(
+                    package_root=root / "package",
+                    initial_roots=(root,),
+                    metadata_reader=lambda _: {"architecture": "qwen35", "values": {}},
+                )
+
+            controller = open_controller()
+            self.assertEqual(controller.catalog()[0][0]["id"], str(first.resolve()))
+            controller.update_config({"selected_model": str(second)})
+            models, _ = open_controller().catalog()
+            self.assertEqual([row["id"] for row in models], [str(second.resolve()), str(first.resolve())])
+            self.assertFalse(models[0]["runtime_ready"])
+
     def test_direct_file_selection_normalizes_server_and_pairs_vision_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

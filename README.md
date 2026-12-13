@@ -10,7 +10,7 @@ It is a ComfyUI UI extension, not a workflow node. It writes prompt text for you
 
 ComfyUI extension: **0.4.9** · [Download ZIP](../../releases/download/v0.4.9/H3-Prompt-Writer-ComfyUI-v0.4.9.zip) · [Installation](docs/INSTALLATION.md)
 
-Standalone for Windows: **0.1.11** · [Download ZIP](../../releases/download/standalone-v0.1.11/H3-Prompt-Writer-Standalone-Windows-v0.1.11.zip) · [Setup guide](standalone/README.md)
+Standalone for Windows: **0.1.12** · [Download ZIP](../../releases/download/standalone-v0.1.12/H3-Prompt-Writer-Standalone-Windows-v0.1.12.zip) · [Setup guide](standalone/README.md)
 
 ## Highlights
 

@@ -7,11 +7,13 @@ cd "$APP_ROOT"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
-if [[ -x "$APP_ROOT/.venv/bin/python" ]]; then
-  PYTHON="$APP_ROOT/.venv/bin/python"
-else
+PYTHON="$APP_ROOT/.venv/bin/python"
+if [[ ! -x "$PYTHON" ]]; then
   "$PYTHON_BIN" -m venv "$APP_ROOT/.venv"
-  PYTHON="$APP_ROOT/.venv/bin/python"
+fi
+# An interrupted install can leave an interpreter without runtime packages.
+# As on Windows, retry only when required imports are actually missing.
+if ! "$PYTHON" -c "import aiohttp, av, PIL, numpy" >/dev/null 2>&1; then
   "$PYTHON" -m pip install --disable-pip-version-check -r "$APP_ROOT/requirements.txt"
 fi
 

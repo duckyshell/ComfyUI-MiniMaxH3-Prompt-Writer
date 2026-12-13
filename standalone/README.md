@@ -103,7 +103,12 @@ Open a media card to edit it. In Reference mode, use **Actions → Compose** to 
 a collage from existing Pictures and video sheets. Editing does not overwrite your
 original files.
 
-The floating Media panel, Add to workflow, and Auto VRAM management are ComfyUI
+Use [tabs, History and the Writer queue](../docs/USAGE.md#working-tabs-and-local-recovery)
+to work on several prompts. Reopen the same address in the same browser profile
+to resume. Keep `data/__h3writer/` private and copy it when moving your
+installation. **Settings > Local data** shows disk usage.
+
+The Writer node, the floating Media panel, Add to workflow, and Auto VRAM management are ComfyUI
 features and are not included in Standalone. Model unload controls remain available
 for supported providers.
 

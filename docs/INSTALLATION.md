@@ -1,8 +1,6 @@
 # Installation
 
-H3 Prompt Writer is a ComfyUI UI extension. It does not add a node to the workflow graph.
-
-This page installs the ComfyUI extension. For the separate Windows application, use the [Standalone setup guide](../standalone/README.md).
+These instructions are for ComfyUI. To use Writer without ComfyUI, see the [Standalone setup guide](../standalone/README.md).
 
 ## Install the extension
 
@@ -34,7 +32,7 @@ The base extension has no additional Python dependencies. Provider-specific soft
 
 Restart ComfyUI after installation. Open the floating **H3 Prompt Writer** button or use **Extensions > H3 Prompt Writer** in the ComfyUI menu.
 
-No node will appear in the graph. Prompt Writer creates text for your H3 workflow; it does not queue or modify the workflow itself.
+In 0.5.0, you can also double-click an empty area of the canvas and search for **H3 Prompt Writer**. Add the [workflow node](WRITER_NODE.md) if you want to connect prompts and media directly to H3. The floating button works without the node.
 
 ## Choose a provider
 
@@ -55,7 +53,7 @@ Update the extension through ComfyUI Manager or pull the latest repository chang
 
 An ordinary official `update_comfyui.bat` update was tested with Direct GGUF and preserved its optional runtime. An update that replaces the embedded Python environment can require reinstalling that runtime. See [Direct GGUF after a ComfyUI update](DIRECT_GGUF.md#after-a-comfyui-update).
 
-Your saved provider preferences and per-mode drafts remain in the browser where ComfyUI is opened. API keys, uploaded media, active requests, and loaded-model state are not restored as saved session content.
+Use the same ComfyUI address and browser profile to reopen your drafts. Writer 0.5.0 keeps uploaded media with your tabs. Reattach any files you added in older versions. API keys, active requests and loaded models do not carry over after a restart.
 
 Local providers keep the prompt request and prepared media on the local machine. A remote API provider receives the request data and prepared media needed to generate the prompt. See [What leaves this computer](API_PROVIDERS.md#what-leaves-this-computer).
 

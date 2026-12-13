@@ -5,20 +5,21 @@
 - **Text to Image** writes a standalone prompt from text, photos, or both. With photos alone, Writer describes one image or combines several into a scene.
 - **Image Edit** needs a source photo and an instruction. Add the source first and any references after it. Use the same order in the edit workflow. **Refine** can revise an existing prompt without photos.
 
-For photos, select a vision model. Drag cards to reorder them. Picture tags follow their photos. Open **System Prompt** to edit the writing instructions, or **Official guides** to read the [MiniMax prompt-writing skill](https://github.com/MiniMax-AI/MiniMax-H3-Image/blob/40850901ab938303b5274122b5f305ebc5b75c80/skills/h3-image-prompt-writing/SKILL.md).
+For photos, select a vision model. Drag cards to reorder them. Picture tags follow their photos. Open **Settings > System prompts > H3 Image** to edit the writing instructions, or **Official guides** to read the [MiniMax prompt-writing skill](https://github.com/MiniMax-AI/MiniMax-H3-Image/blob/40850901ab938303b5274122b5f305ebc5b75c80/skills/h3-image-prompt-writing/SKILL.md).
 
 ## Generate a prompt
 
-1. Open the floating **H3 Prompt Writer** button or use **Extensions > H3 Prompt Writer**.
-2. Choose a mode.
-3. Add the media required by that mode.
-4. Set duration and aspect ratio.
-5. Describe the intended video in **Creative Brief**.
-6. Choose a ready prompt model in **Settings**.
-7. Select **Generate prompt**.
-8. Review or edit the generated prompt, then select **Copy prompt** and paste it into your H3 workflow.
+1. Open **H3 Prompt Writer** from the floating button or the **Extensions** menu.
+2. Select **H3 Video**, choose a [mode](#modes) and add any required media.
+3. Set the duration and aspect ratio. Describe the shot in **Creative brief**.
+4. Choose a prompt model in **Settings** and select **Generate prompt**.
+5. Edit the result if needed, then select **Copy prompt** and paste it into your H3 workflow.
 
-Generating a prompt does not change or queue your workflow. To add media loaders, use the separate **Media panel** described below.
+**Generate prompt** does not run your workflow. In T2VA or Reference, use **Actions > Send to canvas** to turn the draft into a separate [H3 Prompt Writer node](WRITER_NODE.md). To add individual media loaders instead, use the [Media panel](#media-panel).
+
+**Single** supports 1 to 15 seconds. If an older draft is longer, Writer keeps its duration until you move the slider or select **Set 15s**. Choose a supported duration before generating, refining or sending it to the canvas. For longer videos, use [Sequence](#sequence).
+
+Drag the handle below **Creative brief** to make room for a longer description. Double-click it to restore automatic sizing.
 
 Use the fullscreen button in the Writer header when you want the workspace to fill the browser. Press Escape to leave fullscreen.
 
@@ -38,11 +39,44 @@ The sun/moon button switches between Dark and Light. The **Aa** button adjusts *
 
 Duration and aspect ratio become part of the request. The generated text remains editable before you copy it.
 
+### Working tabs and local recovery
+
+In **H3 Video > Single** or **H3 Image**, select **+** for a blank tab. To keep the same references and try a different camera move, select **Duplicate tab** from the tab menu. The copy keeps your drafts, scene settings, media order and applied edits.
+
+Double-click a tab name to rename it. When the tabs no longer fit, use the arrows beside the tab count or select the count to search by name or mode. Shift-click an arrow to jump to the first or last tab. With a tab focused, use Left, Right, Home or End.
+
+The tab menu can clear media, prompts or both for the current mode. Hover over a tab or focus it to show the **×** button. You cannot close the last tab or one with a request in the queue. **Undo** is available for 15 seconds after closing or clearing a tab. If you have already made other edits, Writer restores a separate copy.
+
+Reopen Writer at the same address with the same browser profile and ComfyUI user. Wait for uploads to finish and select **Apply** in the Media Editor before leaving. If a file is missing, select **Replace** on its card. If Writer shows **Changes not saved**, keep the tab open, check free space and permissions, then select **Retry**.
+
+### History and Saved
+
+Select **History** next to **Generated prompt**. Search by name, prompt, brief or file name. Writer remembers which list you opened last. Select **Back to editor** to return.
+
+- **Recent** keeps the last 50 successful generations and revisions across H3 Video and H3 Image. Each workspace shows its own results. Sequence and Music 3 use their own editors.
+- **Saved** keeps the copies you name. In the editor, select **Save work** next to **Copy prompt**, enter a name and select **Save**. This saves the brief, prompt, media and scene settings for the current mode. You can save before generating.
+
+Choose **Brief only** to save just the text of your brief. Later, open the entry and select **Use brief** to try it with different media. Your current prompt and files stay in place.
+
+To reopen a complete entry with its media, select **Open in new tab**. To copy the text instead, use **Copy prompt** or **Copy brief**.
+
+To delete an entry, select its trash icon, then **Delete**. Escape cancels. **Clear Recent** in the **…** menu clears only the current workspace's recent results. It leaves Saved and your tabs alone.
+
+### Writer queue
+
+While Writer generates or refines a prompt, switch to another tab and select **Add to queue**. Writer handles one request at a time using the model, settings and references you chose for each. This queue is separate from ComfyUI's workflow queue.
+
+The result goes back to its tab. If you changed the draft, media, duration or aspect ratio in the meantime, look in **History > Recent**. Writer keeps your newer edits.
+
+Return to the tab and select **Cancel** for an active request or **Remove from queue** for a pending one. Wait for the queue to finish before using Sequence or Music 3. Finish or cancel pending API requests before switching connections. Writer marks interrupted requests after a restart but does not send them again.
+
 ### Save and load text drafts
 
-Use **Actions > Save text draft** or **Load text draft** to save or open a JSON file for Single H3 or Sequence. Drafts include the brief, prompts, writing instructions, duration and aspect ratio. Sequence also keeps chunk directions, output format and copy formatting. File names include the draft type and local date and time.
+Use **History > … > Save text draft** or **Load text draft** in Single or H3 Image. In Sequence, use **Actions**.
 
-Media files, model settings and credentials are not included. Loading replaces the target draft and clears its current media. Reattach the original files and check their labels before generating. File names and Sequence assignments are listed in Technical details as a reminder. This is a text backup, not a complete project archive.
+The JSON file includes the text, writing instructions and scene settings, but no media files, models or credentials. Sequence also keeps chunk directions, output format and copy formatting.
+
+Select **Load draft** to open the file in a new tab. Single drafts also restore the matching instructions in Settings. Use the file names and Sequence assignments in **Technical details** to reattach the right files before generating.
 
 ## Sequence
 
@@ -172,7 +206,7 @@ Include a transcript when exact speech or lyrics matter. Writer preserves user-s
 
 ## Images and video
 
-Images are sent to the selected multimodal model in reference order. Reordering Reference media preserves each asset’s assigned tag. A temporarily ineligible asset reserves its tag until it becomes eligible again.
+Images are sent to the selected multimodal model in reference order. Reordering Reference media updates the tags in the brief and prompt to keep them attached to the same files. A temporarily ineligible asset reserves its tag until it becomes eligible again.
 
 In Reference mode, select **Replace** on an asset card or drop one new file on the card. The new file keeps the same position in the list. It can be a different media type, so check any Picture, Video, or Audio tags in your brief after replacing it. Dropping several files on a card adds them to the end of the list instead.
 
@@ -259,22 +293,31 @@ Writer saves stable preferences in the browser used to open ComfyUI:
 - Ollama host and the selected model tag for each host;
 - External URL and optional Model ID;
 - API preset, URL, model ID, Gemini Thinking level, and Custom capabilities;
-- custom Standard, Reference, Music 3 Caption, and Music 3 Lyrics system-prompt overrides.
+- custom instructions for Standard, Reference, H3 Image, Music 3 Caption and Music 3 Lyrics.
 
 It never saves API keys. If a saved model no longer exists, discovery falls back without treating the missing model as a fatal error.
 
-Every H3 mode keeps its own Creative Brief and editable prompt draft across a page reload. Music 3 separately keeps its Music Brief, Lyrics, and edited caption. Uploaded media is session content and is not restored after reload.
+Each H3 Video tab also keeps its Sequence and media assignments. Music 3 keeps its Music Brief, Lyrics and caption. Writer can import drafts from older versions, but you need to reattach media from those sessions.
 
-In **Settings > Prompt behavior**, select **Restore default drafts**. The button changes to **Click again to confirm** for five seconds. Select it again to delete every saved mode draft. The current mode immediately returns to its current built-in Creative Brief and prompt; the other modes use their current built-in defaults when opened. This includes Reference. Media, provider settings, custom system prompts, and API credentials are not changed.
+Open **Settings > Local data** to check how much space Writer uses. Under **Node media**, **Copy path** copies `input/h3_writer_media`, relative to your ComfyUI folder. **Clean unused** removes unused copies after confirmation. It keeps files used by open tabs, History, queued requests and Undo.
+
+Writer stores your tabs, History and media under `__h3writer` in the ComfyUI user directory. The browser keeps the link to your data. Changing ports, switching browser profiles or clearing site data can make the old tabs and History unavailable. Keep your original files and back up important work separately.
+
+If another window saves first, Writer keeps that version and its media. When Writer says it kept your text, reload the same browser tab and choose **Open copy**. Reattach media to the copy. For Music 3, choose **Save text** instead.
+
+To reset the drafts in the active tab, open **Settings > System prompts > Restore default drafts** and click again within five seconds. This leaves your media, other tabs, saved entries and custom system prompts alone.
 
 ## System prompts
 
-H3 prompt behavior is shared by all providers and has two profiles:
+Open **Settings > System prompts** and select a profile:
 
-- **Standard** for T2VA, I2VA, FL2VA, and L2VA;
-- **Reference** for Reference mode.
+- **Standard** for T2VA, I2VA, FL2VA and L2VA.
+- **Reference** for video with reference media.
+- **H3 Image** for Text to Image and Image Edit.
 
-Editing a profile creates an override of the built-in H3 instruction. It does not replace the separate official MiniMax guide for the selected mode. Resetting an override returns to the current built-in system prompt; there are no separate Standard system prompts for each mode.
+Select **Save** to use your instructions with any provider. **Reset to default** restores the selected profile. Editing the system prompt does not replace the official MiniMax guide.
+
+New [H3 Prompt Writer nodes](WRITER_NODE.md) also use the Standard or Reference instructions you saved in this browser profile. Unsaved edits do not affect **Generate now** or **From brief**.
 
 Music 3 has a collapsed **System prompt** control in its workspace. It contains separate **Caption** and **Lyrics** profiles. The collapsed row shows **Custom** when either profile has an override. These prompts apply through the selected provider in the same way as the H3 profiles.
 
@@ -295,7 +338,7 @@ Provider setup details are in [Choose a provider](PROVIDERS.md). Error-specific 
 
 ### Desktop notifications
 
-Enable **Desktop notifications** below System Prompt in Settings and allow browser
+Open **Settings > Preferences**, enable **Desktop notifications** and allow browser
 notifications. Writer notifies you when a request finishes or fails while its tab
 is hidden. Sequence sends one notification per run. Cancelled requests stay quiet.
 This works in ComfyUI and Standalone where the browser supports notifications.

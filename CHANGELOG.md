@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 - 2026-12-13
+
+- Added the [H3 Prompt Writer node](docs/WRITER_NODE.md). Pass your own text and media to H3 or generate a prompt from your brief when the workflow runs.
+- Added tabs and [History](docs/USAGE.md#history-and-saved) for H3 Video and H3 Image. Reopen a draft with its media and edits, or save just the brief.
+- Added a [queue](docs/USAGE.md#writer-queue) for generating and refining prompts across tabs.
+- Redesigned Settings and improved the light and dark themes.
+- Fixed issues with Sequence drafts, model switching and frame selection in trimmed videos.
+
+Thanks to @RedScarlet28 for the prototype that helped shape tabs, history, and background generation ([#50](https://github.com/duckyshell/ComfyUI-MiniMaxH3-Prompt-Writer/pull/50)).
+
 ## 0.4.9 - 2026-11-28
 
 - Added H3 Image for text-to-image and image edit prompts.

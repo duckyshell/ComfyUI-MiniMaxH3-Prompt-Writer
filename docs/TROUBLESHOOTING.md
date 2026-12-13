@@ -12,7 +12,7 @@ ComfyUI Manager reports that the extension has no nodes, or nothing new appears 
 
 **Cause**
 
-H3 Prompt Writer is a UI extension, not a workflow node.
+Version 0.4.9 has the Writer window only. Version 0.5.0 also includes the [H3 Prompt Writer node](WRITER_NODE.md). Installing the extension does not place a node on the canvas.
 
 **Fix**
 
@@ -20,7 +20,7 @@ Open the floating **H3 Prompt Writer** button or use **Extensions > H3 Prompt Wr
 
 **Verify**
 
-The Writer window opens. No graph node is expected.
+Open Writer from the floating button. In 0.5.0, double-click an empty area of the canvas and search for **H3 Prompt Writer**. If the node is missing, check `/object_info/H3WriterMediaTray` on your ComfyUI server. Save your workflow before refreshing the page.
 
 ## Direct runtime is not installed
 
@@ -363,4 +363,4 @@ Use the error's **Technical details** before changing the environment. It record
 
 Include the relevant ComfyUI console output when **Technical details** does not contain enough information.
 
-Historical duplicate-upload, LAN `crypto.randomUUID`, and delayed-first-SSE External bugs were fixed in v0.2.1 or v0.3. Update first rather than applying old workarounds.
+If Writer fails to open on a local network with `crypto.randomUUID is not a function`, update to 0.5.0 or later.

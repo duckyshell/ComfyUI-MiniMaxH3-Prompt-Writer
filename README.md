@@ -4,28 +4,29 @@
   <img src="web/assets/h3-prompt-writer-launcher.svg" width="96" alt="H3 Prompt Writer">
 </p>
 
-H3 Prompt Writer is a prompt-writing workspace for MiniMax H3 inside ComfyUI. Start with a plain-language Creative Brief, add optional image, video, or audio references, and generate an editable prompt in the format expected by H3.
+H3 Prompt Writer turns a short description and optional references into an editable prompt for MiniMax H3 video and image workflows. For video, Writer fills in the timing, camera movements and sound cues.
 
-It is a ComfyUI UI extension, not a workflow node. It writes prompt text for your existing H3 workflow and helps prepare reference media. The optional Media panel can add media loaders to your workflow. Writer does not run MiniMax H3 or queue a video.
+Open the Writer window to prepare prompts in ComfyUI. For H3 Video, you can also connect the [H3 Prompt Writer node](docs/WRITER_NODE.md) directly to your workflow. The workflow handles rendering.
 
-ComfyUI extension: **0.4.9** · [Download ZIP](../../releases/download/v0.4.9/H3-Prompt-Writer-ComfyUI-v0.4.9.zip) · [Installation](docs/INSTALLATION.md)
+ComfyUI extension: **0.5.0** · [Download ZIP](../../releases/download/v0.5.0/H3-Prompt-Writer-ComfyUI-v0.5.0.zip) · [Installation](docs/INSTALLATION.md)
 
 Standalone for Windows: **0.1.12** · [Download ZIP](../../releases/download/standalone-v0.1.12/H3-Prompt-Writer-Standalone-Windows-v0.1.12.zip) · [Setup guide](standalone/README.md)
 
+![H3 Video in Reference mode with five pictures, a video, an audio track and a shot-by-shot prompt](docs/assets/v0.5/reference-workspace.png)
+
 ## Highlights
 
-- Sequence: write several independent H3 prompts from one brief, with shared media and per-chunk edits.
-- Media Composer: combine pictures and video contact sheets into a collage.
-- Media Editor: crop images, trim and crop video, and extract frames.
-- Floating Media panel: drag Writer media into ComfyUI workflows.
-- Local and remote prompt models: Ollama, Direct GGUF, External llama.cpp, and APIs.
-- Standalone for Windows.
-- Light theme, adjustable interface size, and Auto VRAM management.
-
-![H3 Prompt Writer](docs/assets/v0.3/reference-workspace.png)
+- [H3 Video](docs/USAGE.md#modes): start with text, set the first or last frame, or use references for appearance, motion and sound.
+- [H3 Image](docs/USAGE.md#h3-image): write prompts for new images or describe what to change in a photo.
+- [Sequence](docs/USAGE.md#sequence): split one brief into timed clips and refine each prompt separately.
+- [Media Editor](docs/USAGE.md#media-editor) and [Media Composer](docs/USAGE.md#media-composer): crop photos, trim videos, extract frames and combine references into a collage.
+- [Music 3](docs/USAGE.md#music-3): write music captions and lyrics.
+- [Local and remote models](docs/PROVIDERS.md): Ollama, Direct GGUF, External llama.cpp and API providers.
+- [Standalone for Windows](standalone/README.md): use Writer without ComfyUI.
 
 ## Releases
 
+**v0.5.0**: H3 Prompt Writer node, tabs, prompt history and a queue for generating and refining prompts.\
 **v0.4.9**: Added H3 Image for text-to-image and image edit prompts.\
 **v0.4.6**: Sequence workspace with Official and Compact output, internal planning, format recovery, shared highlighting, and per-chunk refinement.\
 **v0.4.5**: Media Composer, Media Editor, Floating Media, themes, and runtime improvements.\
@@ -36,27 +37,17 @@ See the [Changelog](CHANGELOG.md) for the full history.
 
 ## What it does
 
-You do not need to write MiniMax section headings, timestamps, or reference syntax by hand. Describe the video and tell Writer what each reference should contribute:
+In Reference mode, tell Writer what you want to use from each file:
 
 ```text
 Use <Picture 1> for character appearance, <Picture 2> for clothes, and only the movement from <Video 1>. The character walks through a rainy Tokyo street at night.
 ```
 
-Writer sends your brief, selected mode, prepared references, and the selected writing contract to the prompt model. Single and Official Sequence use the official MiniMax guide. Compact Sequence uses descriptive prose with brief sound and music fields. The result is an editable H3 prompt. You can change it directly, use **Refine** for a revision, or select **Copy prompt** and paste it into your H3 workflow.
+Writer follows the MiniMax Reference guide for this shot. Edit the result directly or use [Refine](docs/USAGE.md#refine). To try the same shot at sunrise, [duplicate the tab](docs/USAGE.md#working-tabs-and-local-recovery) and change the time of day in the copy.
 
-## Key features
+You can add up to 9 pictures, 3 videos and 3 audio files, with 12 files total. Open a video card to see the frames the prompt model receives. Drop a new file on a card to replace it, or drag files from the [Media panel](docs/USAGE.md#media-panel) into your workflow.
 
-- Sequence workspace: plan a longer brief across editable chunks, with Official H3 structure or Compact descriptive prose. See [Sequence usage](docs/USAGE.md#sequence).
-- T2VA, I2VA, FL2VA, L2VA, and Reference modes.
-- Up to 9 images, 3 videos, and 3 audio references in Reference mode.
-- Clear `<Picture N>`, `<Video N>`, and `<Audio N>` labels for assigning identity, wardrobe, setting, motion, camera, sound, or other roles.
-- In-place Reference media replacement from the card action or by dropping one file directly on a card, without rebuilding the surrounding asset order.
-- Ordered video contact sheets with visible frame-sampling controls, so you can inspect what the prompt model sees.
-- Official MiniMax base and Reference guides included for all five modes.
-- Editable prompts, **Refine**, **Copy prompt**, and a separate saved draft for every mode.
-- Automatic context planning and clear controls for releasing local prompt models and ComfyUI VRAM.
-
-See [Writing a useful Creative Brief](docs/USAGE.md#writing-a-useful-creative-brief) for practical examples.
+See [Writing a useful Creative Brief](docs/USAGE.md#writing-a-useful-creative-brief) for more examples.
 
 ## Choose a provider
 
@@ -67,12 +58,12 @@ See [Writing a useful Creative Brief](docs/USAGE.md#writing-a-useful-creative-br
 | [External llama.cpp](docs/EXTERNAL_LLAMA_SERVER.md) | You already run llama.cpp or want full control over its runtime | Start `llama-server`; add a matching `mmproj` for images and video |
 | [API providers](docs/API_PROVIDERS.md) | You want Gemini, OpenAI, OpenRouter, or a Custom OpenAI-compatible endpoint | Connect a key or an existing endpoint such as LM Studio |
 
-Not sure? Start with [Ollama](docs/OLLAMA.md). The [provider guide](docs/PROVIDERS.md) explains the differences. The Ollama and Direct GGUF guides contain the tested local model choices.
+Not sure? Start with [Ollama](docs/OLLAMA.md). See the [provider guide](docs/PROVIDERS.md) for model recommendations and [Auto VRAM](docs/USAGE.md#lifecycle-controls) if your prompt model and H3 share a GPU.
 
 ## Quick start
 
 1. Install **MiniMax H3 Prompt Writer** from ComfyUI Manager and restart ComfyUI.
-2. Open the floating **H3 Prompt Writer** button or use **Extensions > H3 Prompt Writer**. No graph node will appear.
+2. Open the floating **H3 Prompt Writer** button or use **Extensions > H3 Prompt Writer**. You can use this window without adding a node.
 3. Open **Settings** and choose a provider. For the recommended local setup and an 8 GB starting tier, install [Ollama](https://ollama.com/download), open the app, and run:
 
    ```text
@@ -82,25 +73,27 @@ Not sure? Start with [Ollama](docs/OLLAMA.md). The [provider guide](docs/PROVIDE
 4. Choose a mode, add its media, and write a Creative Brief.
 5. Select **Generate prompt**, review the editable result, then copy it into your H3 workflow.
 
+To try the [workflow node](docs/WRITER_NODE.md) without a prompt model, connect `prompt` to **Preview as Text**, enter your text in **My prompt** and select **Run**.
+
 For Git, ZIP, Windows Portable, update, and provider-specific steps, see [Installation](docs/INSTALLATION.md).
 
 ## Privacy and limitations
 
+- Check the workflow and [output metadata](docs/WRITER_NODE.md#reuse-a-prompt-from-a-png) before sharing. They can include your brief, generated prompt and previous drafts.
 - With Direct GGUF, External llama.cpp, a local Custom endpoint, or Ollama on this computer, the prompt request and prepared media stay on the local machine. A remote Ollama host receives the brief, instructions, and prepared visual inputs.
 - With a remote API provider, the required brief, instructions, prepared images, and video contact sheets are sent to the selected provider. Original video and audio bytes are not uploaded by Writer. Read [What leaves this computer](docs/API_PROVIDERS.md#what-leaves-this-computer) before using private media.
 - Video understanding uses the ordered contact sheet shown in the preview, not every frame of the encoded video.
 - Prompt models do not listen to uploaded audio. Describe the soundtrack, voice, rhythm, or other audio role in the Creative Brief.
 - The interface and documentation are in English. Briefs can use other languages, and Writer preserves supplied dialogue and visible text.
-- Gemma 4 remains the simplest tested local choice. Direct GGUF also supports Qwen 3.8, compatible Qwen 3.8 fine-tunes, and Qwen3-VL. Untested compatible models may behave differently from the verified pairs.
-- Ollama, External llama.cpp, and compatible API endpoints let you try other multimodal models that accept images. Compatibility does not guarantee a good H3 prompt.
-- External llama.cpp also accepts text-only models for Music 3, T2VA, and Refine. Image and video requests still need a vision model.
-- Direct GGUF supports Gemma 4, Qwen 3.8, compatible Qwen 3.8 fine-tunes, and Qwen3-VL. The tested Qwen 3.8 and Qwen3-VL model and projector pairs are marked as verified. Other compatible combinations are marked as unverified. A missing projector leaves text-only T2VA and Music3 available.
-- Gemini and a Custom OpenAI-compatible endpoint were tested live. OpenAI and OpenRouter have automated contract coverage but were not tested live with commercial credentials. Comfy Cloud has not been validated for v0.3.
+- Gemma 4 is the simplest tested local choice. [Direct GGUF](docs/DIRECT_GGUF.md) also supports Qwen 3.8, compatible fine-tunes and Qwen3-VL. Writer marks tested model and projector pairs as verified. Without a projector, you can still use T2VA and Music 3.
+- Ollama, External llama.cpp and API providers support other vision models. External llama.cpp also accepts text-only models for Music 3, T2VA and Refine.
+- Gemini and a Custom OpenAI-compatible endpoint were tested live. OpenAI and OpenRouter have automated tests only.
 
 ## Documentation
 
 - [Installation](docs/INSTALLATION.md)
 - [Using Prompt Writer](docs/USAGE.md)
+- [H3 Prompt Writer canvas node](docs/WRITER_NODE.md)
 - [Choose a provider](docs/PROVIDERS.md)
 - [Ollama](docs/OLLAMA.md)
 - [Direct GGUF](docs/DIRECT_GGUF.md)

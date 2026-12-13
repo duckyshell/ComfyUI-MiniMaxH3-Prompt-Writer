@@ -1,7 +1,7 @@
 import { observeWriterMedia, workspaceRequest } from "./api/h3studio.js";
 import { createBookStorage } from "./book_storage.js";
 import { createBookTabs } from "./book_tabs.js";
-import { clone, currentWork, freshWork, keyFor, mediaRefs, newBook, restoreChoice, spaceFor } from "./writer_book.js";
+import { clone, currentWork, freshWork, fromTextDraft, keyFor, mediaRefs, newBook, restoreChoice, spaceFor } from "./writer_book.js";
 
 // The existing editors are projections of one work at a time. Never use a
 // different tab's live session or reassign a draft by its displayed name.
@@ -206,7 +206,12 @@ export function createWriterWorkspace(host) {
   async function openWork(work) {
     if (!ready()) return;
     capture();
-    return apply(book.space,work,() => { group().next++; group().tabs.push(work); });
+    if (queue?.busy && work.inSequence) {
+      toast("Writer queue active","Wait for generation to finish before loading a Sequence.");
+      return false;
+    }
+    const space = spaceFor(work.mode);
+    return apply(space,work,() => { book.groups[space].next++; book.groups[space].tabs.push(work); });
   }
 
   function remember(work, title, detail, index = group().tabs.findIndex(t => t.id === work.id)) {
@@ -307,7 +312,7 @@ export function createWriterWorkspace(host) {
   document.addEventListener("visibilitychange",() => {
     if (document.visibilityState === "hidden") changed(true);
   });
-  return { open, activate, changed, restoreVariant, draw, queue, historyView, storage, ready,
+  return { open, activate, importDraft:value => openWork(fromTextDraft(book,value,uid)), changed, restoreVariant, draw, queue, historyView, storage, ready,
     close() { tabs.dismiss(); historyView?.close(false); changed(true); },
     escape:() => tabs.escape() || historyView?.escape(),
     get busy() { return switching || opening || storage.busy; },

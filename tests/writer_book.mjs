@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { currentWork, newBook, freshWork, restoreChoice, mediaRefs } from "../web/writer_book.js";
+import { currentWork, newBook, freshWork, restoreChoice, mediaRefs, snapshot, fromSnapshot, fromTextDraft, matchingEntries } from "../web/writer_book.js";
 import { createBookStorage } from "../web/book_storage.js";
 
 const uid = () => crypto.randomUUID();
@@ -63,4 +63,39 @@ test("failed write leaves the newest text in the browser journal for recovery",a
   assert.equal(await first.write(b,true),false);
   assert.deepEqual(failures,["storage full"]);
   assert.deepEqual(await make().open(),b);
+});
+
+test("Saved snapshots are immutable and brief-only templates do not keep media",() => {
+  const b=book(), w=currentWork(b);
+  w.media=[{mode:"Reference",filename:"mountain.png",version_key:"old"},{mode:"I2VA",filename:"hidden.jpg"}];
+  b.saved=[snapshot(w,{uid}),snapshot(w,{uid,type:"brief",name:"Greeting"})];
+  w.drafts.Reference.prompt="edited";
+  w.media[0].version_key="v2";
+  assert.equal(b.saved[0].media.length,1);
+  assert.equal(b.saved[0].prompt,"one");
+  assert.equal(b.saved[1].prompt,"");
+  assert.equal(b.saved[1].media.length,0);
+  assert.equal(matchingEntries(b,"saved","MOUNTAIN alpha").length,1);
+  const reopened=fromSnapshot(b,b.saved[0],uid);
+  assert.notEqual(reopened.id,w.id);
+  assert.equal(reopened.media[0].version_key,"old");
+  reopened.media.length=0;
+  assert.equal(b.saved[0].media.length,1);
+  b.space="image";
+  assert.equal(matchingEntries(b,"saved","").length,0);
+});
+
+test("Image Edit JSON enters its own tab without borrowing any existing attachment", async () => {
+  const {draftFile,parseDraft}=await import("../web/draft_files.js");
+  const encoded=draftFile("single",{mode:"H3Image",imageTask:"edit",duration:10,aspectRatio:"9:16",
+    brief:"Sky",prompt:"Change the sky",instructions:null},["Original: example.png"]);
+  const b=book();
+  currentWork(b,"image").media=[{mode:"H3Image",id:"wrong"}];
+  const imported=fromTextDraft(b,parseDraft(JSON.stringify(encoded)),uid);
+  assert.equal(imported.mode,"H3Image");
+  assert.equal(imported.imageTask,"edit");
+  assert.equal(imported.drafts.H3ImageEdit.brief,"Sky");
+  assert.equal(imported.drafts.H3Image.brief,"");
+  assert.deepEqual(imported.media,[]);
+  assert.equal(currentWork(b,"image").media[0].id,"wrong");
 });

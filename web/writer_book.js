@@ -74,8 +74,8 @@ export function newBook(studio, storage, uid) {
   return book;
 }
 
-export function freshWork(book, uid, copy = null) {
-  const space = book.space, group = book.groups[space], current = currentWork(book);
+export function freshWork(book, uid, copy = null, space = book.space) {
+  const group = book.groups[space], current = currentWork(book,space);
   const item = tab(space,group.next,uid,{ mode:current.mode, imageTask:current.imageTask });
   if (copy) Object.assign(item, clone(copy), { id:item.id, name:`${copy.name.slice(0,74)} copy` });
   return item;
@@ -121,4 +121,22 @@ export function matchingEntries(book, section, query) {
       ...item.media.map(a => a.filename)].join("\n").toLowerCase();
     return words.every(w => haystack.includes(w));
   });
+}
+
+export function fromTextDraft(book, value, uid) {
+  const d = value.content;
+  const sequence = value.kind === "sequence";
+  const mode = sequence ? "Reference" : d.mode;
+  const item = freshWork(book,uid,null,spaceFor(mode));
+  item.mode = mode;
+  item.imageTask = d.imageTask || "describe";
+  if (sequence) {
+    item.sequence = clone(d);
+    item.inSequence = true;
+  } else {
+    item.duration = d.duration;
+    item.ratio = d.aspectRatio;
+    item.drafts[keyFor(item)] = { brief:d.brief, prompt:d.prompt, lyrics:"" };
+  }
+  return item;
 }

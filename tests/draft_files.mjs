@@ -59,13 +59,13 @@ test("a failed draft import leaves the workspace and prompts intact",async()=>{
   const source=await readFile(new URL("../web/main.js",import.meta.url),"utf8");
   const loadSource=source.slice(source.indexOf("async function loadTextDraft("),source.indexOf("function updateBriefLayout("));
   const phases=[],notices=[];
-  const state={sessionId:"test",assets:[{id:"keep"}],sequence:{setActive(){assert.fail("Must not enter Sequence on failure");}}};
+  const state={sessionId:"test",assets:[{id:"keep"}],book:{importDraft:async()=>{throw Error("Read failed");}},sequence:{setActive(){assert.fail("Must not enter Sequence on failure");}}};
   const load=new Function("studio","clearMedia","setGenerationState","showToast",loadSource+";return loadTextDraft;")(
     state,async()=>{throw Error("Clear failed");},phase=>phases.push(phase),(...notice)=>notices.push(notice));
   await load({kind:"sequence"});
   assert.deepEqual(state.assets,[{id:"keep"}]);
-  assert.deepEqual(phases,["busy","idle"]);
-  assert.deepEqual(notices,[["Load draft","Clear failed"]]);
+  assert.deepEqual(phases,[]);
+  assert.deepEqual(notices,[["Load draft","Read failed"]]);
 });
 test("Ollama Generate and Refine carry manual output budget without Direct-only settings",()=>{
   const state={mode:"Reference",customSystemPrompts:{},selectedModel:{family:"ollama",remote_model:"test"},generationBudget:"custom",generationBudgetTokens:6000};

@@ -1,3 +1,4 @@
+import { createBookHistory } from "./book_history.js";
 import { createWriterWorkspace } from "./writer_workspace.js";
 import { referenceTextRemapper } from "./reference_labels.js";
 import { draftFile, draftFilename, parseDraft } from "./draft_files.js";
@@ -363,6 +364,7 @@ const STYLE_MODULES = [
   "responsive",
   "sequence",
   "workspace",
+  "history",
 ];
 
 function injectStyles() {
@@ -980,9 +982,9 @@ function saveTextDraft() {
         c.exclusions.forEach(id => media.push(`Chunk ${i+1} excludes: ${name(id)}`));
       });
     }
-    const profile = mode === "Reference" ? "reference" : "standard";
+    const profile = mode === "Reference" ? "reference" : mode === "H3Image" ? "image" : "standard";
     const value = draftFile(sequence ? "sequence" : "single", sequence ? studio.sequence.state : {
-      mode, ...currentDraftFields(), duration:studio.durationSeconds, aspectRatio:studio.aspectRatio,
+      mode, imageTask:studio.imageTask, ...currentDraftFields(), duration:studio.durationSeconds, aspectRatio:studio.aspectRatio,
       instructions:studio.customSystemPrompts[profile] ?? null,
     }, media);
     const blob = new Blob([JSON.stringify(value,null,2)], {type:"application/json"});
@@ -994,44 +996,19 @@ function saveTextDraft() {
 
 async function loadTextDraft(value) {
   if (studio.requestBusy) return;
-  const owner = studio;
-  let loaded = false;
-  const mode = value.kind === "sequence" ? "Reference" : value.content.mode;
-  setGenerationState("busy", "Loading draft", "");
   try {
-    // Remove this mode's old references so identical labels cannot bind to unrelated media.
-    const result = await clearMedia(studio.sessionId, mode);
-    if (studio !== owner) return;
-    studio.assets = result.assets;
-    stashCurrentModeDraft();
-    if (value.kind === "sequence") {
-      studio.mode = "Reference"; studio.lastVideoMode = "Reference"; syncWorkspace();
-      studio.sequence.loadDraft(value.content);
-    } else {
-      studio.sequence.setActive(false);
-      studio.mode=mode; studio.lastVideoMode=mode;
-      studio.durationSeconds=value.content.duration; studio.aspectRatio=value.content.aspectRatio; studio.aspectControl.update(studio.aspectRatio);
-      studio.modeDrafts[mode]={brief:value.content.brief,prompt:value.content.prompt};
-      const profile=mode === "Reference" ? "reference" : "standard";
-      if(value.content.instructions === null) delete studio.customSystemPrompts[profile];
-      else studio.customSystemPrompts[profile]=value.content.instructions;
+    if (!await studio.book.importDraft(value)) return;
+    if (value.kind !== "sequence") {
+      const mode = value.content.mode;
+      const profile = mode === "Reference" ? "reference" : mode === "H3Image" ? "image" : "standard";
+      if (value.content.instructions === null) delete studio.customSystemPrompts[profile];
+      else studio.customSystemPrompts[profile] = value.content.instructions;
       saveCustomSystemPrompts(localStorage,studio.customSystemPrompts);
-      if (!studio.book) saveModeDrafts(localStorage,studio.modeDrafts);
-      saveUserPreferences(localStorage,studio);
-      studio.root.querySelector("[data-duration-slider]").value=String(studio.durationSeconds);
-      studio.root.querySelector("[data-duration-slider]").dispatchEvent(new Event("input"));
-      syncWorkspace(); restoreModeDraft(mode); syncSystemPromptEditors();
+      syncSystemPromptEditors();
     }
-    renderMedia(studio.mode);
-    loaded = true;
-    showToast("Draft loaded", "Media is not included. Reattach and assign the original references before generating.", value.media.length ? {references:value.media} : null);
-  } catch(error) { showToast("Load draft",error.message); }
-  finally {
-    if (studio === owner) {
-      setGenerationState("idle", "", "");
-      if (loaded && value.kind === "sequence") studio.sequence.setActive(true);
-    }
-  }
+    showToast("Opened in a new tab", "Media is not included. Reattach and assign original references before generating.",
+      value.media.length ? {references:value.media} : null);
+  } catch (error) { showToast("Load draft",error.message); }
 }
 
 function updateBriefLayout() {
@@ -2555,6 +2532,7 @@ function setSettingsOpen(open) {
   studio.root.classList.toggle("is-settings-open", open);
   placeImageSystemEditor(open);
   if (open) {
+    studio.book?.historyView?.measure();
     if (selectedProvider) studio.settingsProvider = selectedProvider;
     renderInferenceSettings();
     syncRuntimeSummary();
@@ -3323,7 +3301,7 @@ function createStudio() {
 
           <div class="h3ps-music-inputs" data-music-inputs hidden>
             <label class="h3ps-brief">
-              <span><strong>Music brief</strong><small>Describe the sound, vocals, mood, arrangement or production</small></span>
+              <span><strong>Music brief</strong><button class="h3ps-music-clear" type="button" data-clear-music title="Clear the music brief and caption, keep lyrics">Clear prompts</button></span>
               <textarea spellcheck="true" maxlength="2000" data-music-brief>${MUSIC3_DEFAULT_DRAFT.brief}</textarea>
               <small class="h3ps-char-count">0 / 2,000</small>
             </label>
@@ -3568,6 +3546,7 @@ function createStudio() {
   root.querySelector("[data-open-settings-header]").addEventListener("click", () => setSettingsOpen(true));
   root.querySelector("[data-open-settings]").addEventListener("click", () => setSettingsOpen(true));
   root.querySelector("[data-close-settings]").addEventListener("click", () => setSettingsOpen(false));
+  root.querySelector("[data-clear-music]").onclick = () => clearCurrentPrompts();
   root.querySelector("[data-clear-media]").addEventListener("click", () => {
     setClearMenuOpen(false);
     clearCurrentMedia();
@@ -3620,7 +3599,7 @@ function createStudio() {
     try {
       if(file.size>2_000_000) throw Error("Draft file is too large (maximum 2 MB).");
       const value=parseDraft(await file.text());
-      showToast("Load text draft?", "This replaces the target draft and clears its current media. Files are not included; reattach the original references after loading.",
+      showToast("Load text draft?", "Opens in a new tab without media. Single drafts also restore their system instructions in Settings.",
         value.media.length ? {references:value.media} : null, {label:"Load draft",onClick:()=>loadTextDraft(value)});
     } catch(error) { showToast("Load draft",error.message); }
   };
@@ -4025,6 +4004,7 @@ function createStudio() {
   setMusicSystemPromptProfile(studio.musicSystemPromptProfile);
   studio.book = createWriterWorkspace({
     studio, icon, escape:escapeHtml, uid:createSessionId, toast:showToast, fields:currentDraftFields,
+    history:createBookHistory, brief:currentBriefTextarea, copy:copyPromptText,
     clearPrompts:clearCurrentPrompts, clearMedia:clearCurrentMedia,
     modified:syncModifiedState, refine:toggleRefine,
     refresh() {
@@ -4280,7 +4260,6 @@ document.addEventListener("keydown", (event) => {
   if (openComposer || openEditor) return;
   if (event.key === "Escape") {
     event.preventDefault();
-    if (studio.book?.escape()) return;
     if (!studio.root.querySelector("[data-clear-menu]").hidden) {
       setClearMenuOpen(false);
       return;
@@ -4303,6 +4282,7 @@ document.addEventListener("keydown", (event) => {
       toggle?.focus();
     } else if (runtimeMenu) setRuntimeMenuOpen(runtimeMenu.dataset.runtimeMenu, false, true);
     else if (!studio.root.querySelector("[data-other-models-popover]").hidden) setOtherModelsPopover(false);
+    else if (studio.book?.escape()) return;
     else if (studio.fullscreen) setFullscreen(false);
     else closeStudio();
   }

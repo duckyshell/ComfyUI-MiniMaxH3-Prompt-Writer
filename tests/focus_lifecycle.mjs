@@ -208,3 +208,20 @@ test("Composer releases modal state and cancels delayed opening focus on close",
   api.close();
   assert.equal(document.activeElement, opener);
 });
+
+
+test("closing node settings returns to its picker once, not on the next Writer close", () => {
+  const f = fixture(), returned = [];
+  f.api.openStudio();
+  f.studio.settingsProvider = "direct";
+  f.studio.returnToNode = family => {
+    assert.equal(f.modal.hidden, true);
+    returned.push(family);
+  };
+  f.api.closeStudio();
+  f.flush();
+  assert.deepEqual(returned, ["gguf"]);
+  f.api.openStudio();
+  f.api.closeStudio();
+  assert.deepEqual(returned, ["gguf"]);
+});

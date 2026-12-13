@@ -34,7 +34,9 @@ Drag the handle below either text field to resize it. Double-click to reset. Wit
 
 Select **Choose prompt model** and search by model name or provider. Use a vision model for pictures or video.
 
-Use **Connect provider** in the model list to add a provider. To adjust the selected model, open the list again and choose **Model options**. The available settings depend on the provider.
+In 0.5.1, open **Writer Settings** from the model list to set up a provider. Select **Back to node**, then choose the model. Your brief stays on the canvas. In the 0.5.0 GitHub ZIP, use **Connect provider** in the node instead.
+
+Use **Model options** to adjust the selected model for this node. To choose a vision projector in 0.5.1, select **Direct GGUF** and then **Projector**.
 
 ## Instructions for the prompt model
 
@@ -103,6 +105,6 @@ Wait for **Saving…** to disappear before saving the workflow. If you saved dur
 
 The workflow stores your brief, prompt, last result and any previous text. It links to files in `ComfyUI/input/h3_writer_media/`. Copy the referenced folders to the same location on the other computer, including `asset.json`, originals and edits. Other workflows may still need those files after you remove a card.
 
-Check the text and media before sharing. The workflow saves the model selection and options, not the provider URL or API key. Use **Connect provider** to reconnect. Before running an imported workflow, check the provider. A remote service receives your brief and prepared visual references and may charge for each request.
+Check the text and media before sharing. The workflow saves the model selection and options, not the provider URL or API key. If the connection expires, reconnect in the model list and select the model again. Before running an imported workflow, check the provider. A remote service receives your brief and prepared visual references and may charge for each request.
 
 Older experimental `H3WriterMediaTray` workflows keep their output order. The new `length` output comes last. An older node set to 20 seconds opens at 15 seconds. Reselect the model if needed and save a copy.

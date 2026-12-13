@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mediaBarrier, mediaKind, place } from "../web/writer_node_imports.js";
-import { filterModels } from "../web/writer_node_picker.js";
+import { filterModels, openPicker } from "../web/writer_node_picker.js";
 import { frames, ratio, presetPixels, frameShape, megapixels, choosePixels, dimension, readState, safeGeneration, generationConfig,
   availableMedia, references, remapText, directWarning, lastResult, shownPrompt, withSource,
   editableCopy, exchangeDraft, newSeed, modelSelection, clearText, executionState, activeInstructions } from "../web/writer_node_state.js";
@@ -151,6 +151,41 @@ test("provider filters distinguish identical names in a large catalogue", () => 
   assert.equal(filterModels(models,"  gguf    model-82-  ","")[0].writer_key, "242");
   assert.equal(filterModels(models,"model-82-","external").length,1);
   assert.equal(filterModels(models,"absent","").length,0);
+});
+
+test("the node opens shared Settings and waits for an explicit model choice on return", async t => {
+  const {Window} = await import("happy-dom");
+  const win = new Window(), document = win.document;
+  const globals = {window:win, document, innerWidth:1200, innerHeight:800};
+  for (const [k,v] of Object.entries(globals)) {
+    const saved = globalThis[k];
+    globalThis[k] = v;
+    t.after(() => { if (saved === undefined) delete globalThis[k]; else globalThis[k] = saved; });
+  }
+  const trigger = document.body.appendChild(document.createElement("button"));
+  const model = {family:"gguf", writer_key:key, runtime_ready:true, name:"Example", projector_candidates:["projector.gguf"]};
+  const studio = {models:[model], find:k=>studio.models.find(m=>m.writer_key===k), discover:async()=>{}};
+  const current = {key, family:"gguf", options:{context_profile:"large"}};
+  let selected, settings;
+  const open = initialFamily => openPicker({trigger,studio,current,initialFamily,icon:()=>"",
+    choose:m=>{selected=m;},openSettings:family=>{settings=family;}});
+  const q = sel => document.querySelector(sel);
+  for (const family of ["gguf","ollama","external","api"]) {
+    open();
+    q('[data-family="'+family+'"]').click();
+    assert.equal(q("[data-projector]").hidden,family!=="gguf");
+    assert.equal(q("input[type=password]"),null);
+    q("[data-settings]").click();
+    assert.equal(settings,family);
+    assert.equal(q(".h3wn-picker"),null);
+  }
+  const api = {family:"api", writer_key:"b".repeat(64), name:"Connected", runtime_ready:true};
+  studio.models.push(api);
+  open("api");
+  assert.equal(selected,undefined);
+  assert.equal(current.options.context_profile,"large");
+  q(".h3ps-model-option").click();
+  assert.equal(selected,api);
 });
 
 test("warn on a skipped native H3 slot, not on unsupported graphs", () => {

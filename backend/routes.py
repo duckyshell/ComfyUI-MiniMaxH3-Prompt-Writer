@@ -865,6 +865,7 @@ async def generate_prompt(body: dict[str, Any], assembled: dict[str, Any] | None
 # create another Comfy queue entry from inside the graph executor.
 @routes.post(f"{ROUTE_PREFIX}/writer-node/{{action}}")
 async def writer_node_action(request: web.Request) -> web.Response:
+    global MANUAL_GENERATION
     body = await _json_body(request)
     if body is None:
         return _error("INVALID_REQUEST", "Expected a JSON object.", status=400)
@@ -875,24 +876,31 @@ async def writer_node_action(request: web.Request) -> web.Response:
             return web.json_response({"key": key})
         if action in ("generate", "cancel"):
             operation = parse_session_id(body.get("operation"))
+            # All manual requests run on the HTTP loop. Reserve the only slot
+            # before touching media; keep it busy until the worker has drained.
             if action == "cancel":
-                active = NODE_REQUESTS.get(operation)
-                return web.json_response({"cancelled": bool(active and active.cancel())})
-            if operation in NODE_REQUESTS:
-                return _error("GENERATION_BUSY", "Request already started.", status=409)
+                if MANUAL_GENERATION is None or MANUAL_GENERATION[0] != operation:
+                    return web.json_response({"cancelled": False})
+                task = MANUAL_GENERATION[1]
+                MANUAL_GENERATION = (None, task)  # A second click must not interrupt cleanup.
+                return web.json_response({"cancelled": task.cancel()})
+            if MANUAL_GENERATION is not None:
+                return _error("GENERATION_BUSY", "Another node is writing a prompt. Try again shortly.", status=409)
             state = parse_state(body["state"])
+
             async def one_shot():
-                assets = await asyncio.to_thread(checked_media, state)
+                assets, cancelled = await _run_thread_worker(checked_media, state)
+                _propagate_worker_cancellation(cancelled)
                 return await generate_from_snapshot(state, assets, body["brief"], body["width"], body["height"])
 
             task = asyncio.create_task(one_shot())
-            NODE_REQUESTS[operation] = task
+            MANUAL_GENERATION = (operation, task)
             try:
                 return web.json_response({"prompt": await task})
             except asyncio.CancelledError:
                 return _error("GENERATION_CANCELLED", "Generation cancelled.", status=499)
             finally:
-                NODE_REQUESTS.pop(operation, None)
+                MANUAL_GENERATION = None
         if action not in ("export", "restore", "discard"):
             return _error("INVALID_REQUEST", "Unknown operation.", status=400)
         if not _claim_media_mutation():
@@ -933,7 +941,7 @@ async def writer_node_preview(request: web.Request) -> web.StreamResponse:
     raise web.HTTPNotFound()
 
 
-NODE_REQUESTS: dict[str, asyncio.Task] = {}
+MANUAL_GENERATION: tuple[str | None, asyncio.Task] | None = None
 
 
 @routes.post(f"{ROUTE_PREFIX}/cancel")

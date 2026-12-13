@@ -15,7 +15,7 @@ export function providerIcon(family, preset) {
 }
 
 // Portal: neither the zoom transform nor the node's clipping rect owns this menu.
-export function openPicker({trigger, studio, current, visual, icon, choose, apply, modelForm}) {
+export function openPicker({trigger, studio, current, visual, icon, choose, apply, modelForm, openSettings, initialFamily = ""}) {
   const menu = document.createElement("section"), abort = new AbortController();
   const providers = {"":"All", ...PROVIDERS};
   menu.className = "h3ps-root h3ps-model-menu h3wn-picker";
@@ -30,7 +30,8 @@ export function openPicker({trigger, studio, current, visual, icon, choose, appl
     <input type="search" role="combobox" aria-expanded="true" aria-controls="h3wn-list" aria-autocomplete="list"
       aria-label="Search prompt models" placeholder="Search models and providers…">
     <div class="h3ps-model-options" id="h3wn-list" role="listbox" aria-label="Prompt models"></div>
-    <footer><button class="h3ps-secondary-button" type="button" data-config>Connect provider</button>
+    <footer><button class="h3ps-secondary-button" type="button" data-settings>Writer Settings</button>
+    <button class="h3ps-secondary-button" type="button" data-projector>Projector</button>
     <button class="h3ps-secondary-button" type="button" data-runtime>${icon("preferences",15)} Model options</button>
     <button class="h3ps-secondary-button" type="button" data-refresh title="Refresh models" aria-label="Refresh models">${icon("refresh",15)}</button></footer>
     <form class="h3wn-setup" hidden autocomplete="off">
@@ -47,10 +48,10 @@ export function openPicker({trigger, studio, current, visual, icon, choose, appl
   function showForm(options) {
     const id = ++page;
     menu.classList.add("is-setup");
-    title.textContent = options ? "Model options" : "Connect provider";
+    title.textContent = options ? "Model options" : "Vision projector";
     $("header small").textContent = options ? current.name : "";
     form.hidden = false;
-    modelForm({form,catalog:studio,current,family:provider || current?.family || "gguf", options,
+    modelForm({form,catalog:studio,current,options,
       alive:()=>page === id && !abort.signal.aborted,
       apply(config) { close(); apply(config); },
       back});
@@ -89,6 +90,7 @@ export function openPicker({trigger, studio, current, visual, icon, choose, appl
     if (abort.signal.aborted || !form.hidden) return;
     $("[data-runtime]").hidden = !studio.find(current?.key);
     const models = filterModels(studio.models, search.value, provider);
+    $("[data-projector]").hidden = provider !== "gguf" || !models.some(m => m.projector_candidates?.length);
     $("header small").textContent = models.length + (models.length === 1 ? " model" : " models");
     list.replaceChildren(); available = []; index = -1;
     const fragment = document.createDocumentFragment();
@@ -111,7 +113,7 @@ export function openPicker({trigger, studio, current, visual, icon, choose, appl
       fragment.appendChild(row);
     }
     list.appendChild(fragment);
-    if (!models.length) list.textContent = studio.preferencesRestoring ? "Scanning models…" : "No matching models. Try another name or connect a provider.";
+    if (!models.length) list.textContent = studio.preferencesRestoring ? "Scanning models…" : "No matching models. Try another name or open Writer Settings.";
     activate(available.findIndex(row => row.getAttribute("aria-selected") === "true"));
   }
   function changeFilter(family) {
@@ -139,7 +141,11 @@ export function openPicker({trigger, studio, current, visual, icon, choose, appl
   }, {capture:true, signal:abort.signal});
   window.addEventListener("resize",place,{signal:abort.signal});
   $("header button").onclick = () => close();
-  $("[data-config]").onclick = () => showForm(false);
+  $("[data-settings]").onclick = () => {
+    close();
+    openSettings(provider || current?.family);
+  };
+  $("[data-projector]").onclick = () => showForm(false);
   $("[data-runtime]").onclick = () => showForm(true);
   $("[data-back]").onclick = () => back();
   for (const button of menu.querySelectorAll("[data-family]")) button.onclick = () => changeFilter(button.dataset.family);
@@ -151,7 +157,7 @@ export function openPicker({trigger, studio, current, visual, icon, choose, appl
   };
   search.oninput = render;
   trigger.setAttribute("aria-expanded","true");
-  place(); changeFilter("");
-  studio.discover().then(render, error => { $("header small").textContent = error.message; });
+  place(); changeFilter(initialFamily);
+  studio.discover(!!initialFamily).then(render, error => { $("header small").textContent = error.message; });
   return {close,render};
 }

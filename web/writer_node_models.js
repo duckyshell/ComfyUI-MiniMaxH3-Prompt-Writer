@@ -1,14 +1,17 @@
-import { getModels, getOllamaStatus, probeApiProvider, probeExternalServer,
-  disconnectApiProvider, selectProjector } from "./api/h3studio.js";
-import { createStudioState, normalizeOllamaHost, API_SAMPLING_FIELDS } from "./studio_state.js";
-import { modelSelection, safeGeneration, PROVIDERS } from "./writer_node_state.js";
+import { getModels, getOllamaStatus, selectProjector } from "./api/h3studio.js";
+import { createStudioState, API_SAMPLING_FIELDS } from "./studio_state.js";
+import { modelSelection, safeGeneration } from "./writer_node_state.js";
 
 // A lightweight catalogue is enough for the canvas. No tab, session, book,
 // prompt editor or preference writes. Provider credentials never enter a node.
 export function createNodeModels({writer,projectorChoices,refresh}) {
   let prefs, local = [], attached = [], scanning, ready = false;
   const defaults = () => prefs ||= createStudioState({sessionId:null});
-  const all = () => [...local,...(writer()?.models || []),...attached];
+  const host = () => writer()?.ollamaHost || defaults().ollamaHost;
+  const all = () => [
+    ...local.filter(m => m.family !== "ollama" || m.endpoint === host()),
+    ...(writer()?.models || []), ...attached,
+  ];
   const find = key => all().find(m => m.writer_key === key);
   function add(models) {
     const keys = new Set(models.map(m=>m.writer_key));
@@ -16,8 +19,8 @@ export function createNodeModels({writer,projectorChoices,refresh}) {
     refresh();
   }
   async function scan() {
-    const settings = defaults(), choices = projectorChoices();
-    const [result,ollama] = await Promise.all([getModels(),getOllamaStatus(settings.ollamaHost).catch(()=>null)]);
+    const choices = projectorChoices();
+    const [result,ollama] = await Promise.all([getModels(),getOllamaStatus(host()).catch(()=>null)]);
     const models = await Promise.all(result.models.map(async m => {
       const file = choices[m.id];
       if (!file || !m.projector_candidates?.includes(file)) return m;
@@ -44,41 +47,13 @@ export function createNodeModels({writer,projectorChoices,refresh}) {
       add([result.model]);
       return result.model;
     },
-    async connect(family,data,alive) {
-      const read = name => data.get(name)?.trim() || "";
-      let models;
-      if (family === "ollama") {
-        const result = await getOllamaStatus(normalizeOllamaHost(read("url")));
-        models = result.compatible_models;
-        if (!models?.length) throw Error(result.error?.message || "No compatible Ollama model found.");
-      } else if (family === "external") {
-        const key = read("key");
-        const result = await probeExternalServer({url:read("url"),model:read("model"),...(key ? {api_key:key} : {})});
-        models = [result.model];
-      } else {
-        const result = await probeApiProvider({
-          preset:read("preset"),base_url:read("url"),model_id:read("model"),
-          credential:{source:"session",value:read("key")},
-          custom_capabilities:{images:data.has("vision"),context_tokens:Number(read("context")) || null},
-          provider_options:{reasoning_effort:read("effort") || "minimal"},
-        });
-        models = [...(result.models || []),...(result.model ? [result.model] : [])];
-        if (!alive() || !models.length) {
-          if (result.connection.id !== writer()?.apiProviderConnection?.id)
-            await disconnectApiProvider(result.connection.id).catch(()=>{});
-          if (!models.length) throw Error("Enter the exact model ID to connect.");
-        }
-      }
-      if (alive()) add(models);
-    },
   };
 }
 
 const contexts = {auto:"Auto",low:"8K",standard:"16K",extended:"24K",large:"32K",maximum:"48K",custom:"Custom"};
 
-// Forms live inside the chooser, not on the canvas. Use DOM text for provider-
-// supplied labels and never populate a secret or endpoint from a workflow.
-export function modelForm({form,catalog,current,family,options,apply,back,alive}) {
+// Only local projector selection and per-node options live on the canvas.
+export function modelForm({form,catalog,current,options,apply,back,alive}) {
   const model = catalog.find(current?.key);
   const fields = form.querySelector("fieldset"), notice = form.querySelector("small");
   const button = form.querySelector("[type=submit]");
@@ -136,65 +111,29 @@ export function modelForm({form,catalog,current,family,options,apply,back,alive}
       notice.textContent = "Workflow runs release the prompt model before rendering.";
     } else notice.textContent = "Other options are managed by the provider.";
   }
-  function connection() {
-    const pick = input("Provider","family",family,{choices:PROVIDERS});
-    pick.onchange = () => {
-      family = pick.value;
-      while (fields.childElementCount>1) fields.lastChild.remove();
-      notice.textContent = "";
-      button.textContent = "Connect";
-      button.disabled = false;
-      if (family === "gguf") {
-        const models = catalog.models.filter(m=>m.family==="gguf" && m.projector_candidates?.length);
-        button.textContent = "Refresh models";
-        notice.textContent = "Place GGUF files and their matching vision projector in ComfyUI/models/LLM.";
-        if (!models.length) return;
-        const file = input("Model","key",current?.family==="gguf" ? current.key : null,
-          {choices:Object.fromEntries(models.map(m=>[m.writer_key,m.name]))});
-        if (!file.value) file.selectedIndex = 0;
-        file.onchange = () => {
-          fields.querySelector("[name=projector]")?.parentElement.remove();
-          const item = catalog.find(file.value);
-          input("Vision projector","projector",item.selected_projector,{
-            required:true,choices:Object.fromEntries(item.projector_candidates.map(v=>[v,v.split(/[\\/]/).pop()]))});
-        };
-        file.onchange(); button.textContent = "Use projector";
-      } else if (family === "ollama") {
-        input("Server","url","http://127.0.0.1:11434",{type:"url",required:true});
-      } else if (family === "external") {
-        input("Server","url","http://127.0.0.1:8080",{type:"url",required:true});
-        input("Model ID","model","",{placeholder:"Auto"});
-        input("API key","key","",{type:"password",placeholder:"Optional",autocomplete:"off"});
-      } else {
-        const preset = input("API","preset","gemini",{choices:{gemini:"Gemini",openai:"OpenAI",openrouter:"OpenRouter",custom:"Custom"}});
-        const url = input("Base URL","url","",{type:"url",required:true});
-        input("Model ID","model","");
-        const secret = input("API key","key","",{type:"password",autocomplete:"off"});
-        const effort = input("Thinking","effort","minimal",{choices:{minimal:"Minimal",low:"Low",medium:"Medium",high:"High"}});
-        const vision = check("Supports images","vision",false);
-        const context = numeric("Context tokens","context",null,{min:4096});
-        preset.onchange = () => {
-          secret.value = "";
-          show(effort,preset.value==="gemini");
-          for (const c of [url,vision,context]) show(c,preset.value==="custom");
-        };
-        preset.onchange();
-        notice.textContent = "Connect only to a trusted provider. The key stays out of workflows.";
-      }
+  function projector() {
+    const models = catalog.models.filter(m => m.family === "gguf" && m.projector_candidates?.length);
+    const file = input("Model","key",current?.family==="gguf" ? current.key : null,
+      {choices:Object.fromEntries(models.map(m=>[m.writer_key,m.name]))});
+    if (!file.value) file.selectedIndex = 0;
+    file.onchange = () => {
+      fields.querySelector("[name=projector]")?.parentElement.remove();
+      const item = catalog.find(file.value);
+      input("Vision projector","projector",item.selected_projector,{
+        required:true,choices:Object.fromEntries(item.projector_candidates.map(v=>[v,v.split(/[\\/]/).pop()]))});
     };
-    pick.onchange();
+    file.onchange();
+    button.textContent = "Use projector";
   }
   fields.replaceChildren();
   fields.disabled = button.disabled = false;
   notice.textContent = "";
   button.textContent = "Apply";
-  if (options) runtime(); else connection();
+  if (options) runtime(); else projector();
   form.onsubmit = async event => {
     event.preventDefault();
     if (button.disabled || !alive()) return;
     const data = new FormData(form);
-    const secret = fields.querySelector("[type=password]");
-    if (secret) secret.value = "";
     fields.disabled = button.disabled = true;
     try {
       if (options) {
@@ -211,13 +150,9 @@ export function modelForm({form,catalog,current,family,options,apply,back,alive}
         }
         o.unload_after = !data.has("keep");
         apply(safeGeneration({...current,options:o}));
-      } else if (family === "gguf") {
-        if (!data.has("projector")) { await catalog.discover(true); if (alive()) back("gguf"); return; }
+      } else {
         const item = await catalog.projector(catalog.find(data.get("key")),data.get("projector"));
         if (alive()) back(item.family);
-      } else {
-        await catalog.connect(family,data,alive);
-        if (alive()) back(family);
       }
     } catch (error) {
       if (alive()) notice.textContent = error.message;

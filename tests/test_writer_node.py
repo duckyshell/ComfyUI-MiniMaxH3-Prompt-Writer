@@ -412,21 +412,60 @@ class WriterContractTests(unittest.IsolatedAsyncioTestCase):
                 await writer.generate_from_snapshot(state, [], "A full brief", 1344, 768)
             resolve.assert_not_called()
 
-    async def test_operation_cancellation_is_scoped(self):
-        from backend.routes import NODE_REQUESTS, writer_node_action
+    async def _manual(self, action, operation):
+        from backend.routes import writer_node_action
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
+
+        body = {"operation": operation, "state": {"version": 2, "items": []},
+                "brief": "A tree", "width": 640, "height": 480}
+        return await writer_node_action(SimpleNamespace(match_info={"action": action}, json=AsyncMock(return_value=body)))
+
+    async def test_manual_generation_is_exclusive_and_cancelled_only_by_owner(self):
+        from backend import routes
         from uuid import uuid4
 
         key, other = str(uuid4()), str(uuid4())
-        task = asyncio.create_task(asyncio.sleep(30))
-        NODE_REQUESTS[key] = task
-        try:
-            for operation, cancelled in ((other, False), (key, True)):
-                request = SimpleNamespace(match_info={"action":"cancel"}, json=AsyncMock(return_value={"operation":operation}))
-                response = await writer_node_action(request)
-                self.assertEqual(json.loads(response.text), {"cancelled":cancelled})
-        finally:
-            NODE_REQUESTS.pop(key, None)
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        started, draining, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def generate(*args):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                draining.set()
+                await finish.wait()
+
+        async def cancel(owner):
+            result = await self._manual("cancel", owner)
+            return json.loads(result.text)["cancelled"]
+
+        with patch.object(routes, "generate_from_snapshot", side_effect=generate), patch.object(routes, "checked_media", return_value=[]) as media:
+            task = asyncio.create_task(self._manual("generate", key))
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                self.assertEqual((await self._manual("generate", other)).status, 409)
+                self.assertFalse(await cancel(other))
+                self.assertTrue(await cancel(key))
+                await asyncio.wait_for(draining.wait(), 3)
+                self.assertFalse(await cancel(key))
+                self.assertEqual((await self._manual("generate", other)).status, 409)
+                media.assert_called_once()
+            finally:
+                finish.set()
+                result = await asyncio.wait_for(task, 3)
+            self.assertEqual(result.status, 499)
+            self.assertFalse(await cancel(key))
+            self.assertIsNone(routes.MANUAL_GENERATION)
+
+    async def test_manual_slot_released_after_error_and_success(self):
+        from backend import routes
+        from uuid import uuid4
+
+        with patch.object(routes, "checked_media", side_effect=[ValueError("Invalid media"), [], []]), \
+             patch.object(routes, "generate_from_snapshot", side_effect=[ValueError("Bad model"), "Ready"]):
+            for expected in [400, 400, 200]:
+                result = await self._manual("generate", str(uuid4()))
+                self.assertEqual(result.status, expected, result.text)
+                self.assertIsNone(routes.MANUAL_GENERATION)
+            self.assertEqual(json.loads(result.text), {"prompt": "Ready"})

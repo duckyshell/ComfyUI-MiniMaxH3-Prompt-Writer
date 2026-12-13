@@ -539,15 +539,18 @@ function mount(node,host) {
   }
 
   model.setAttribute("aria-haspopup","dialog");
-  model.onclick = () => {
+  function chooseModel(initialFamily = "") {
+    if (dead || !model.isConnected || model.disabled) return;
     if (model.getAttribute("aria-expanded") === "true") return picker.close();
     const apply = generation => {
       if (!generation || dead || operation || recovering()) return;
       if (JSON.stringify(generation) !== JSON.stringify(state().generation)) change({}, {...state(),generation});
     };
     picker = openPicker({trigger:model,studio,current:state().generation,visual:nodeInstructions(state()).mode !== "T2VA",
-      icon,modelForm,apply,choose:selected => apply(studio.config(state().generation,selected))});
-  };
+      icon,modelForm,apply,initialFamily,choose:selected => apply(studio.config(state().generation,selected)),
+      openSettings:family => host.openProviderSettings(family, chooseModel)});
+  }
+  model.onclick = () => chooseModel();
   regenerate.onchange = () => {
     const s = state();
     if (s.prompt_mode !== "auto" || recovering() || running) return draw();

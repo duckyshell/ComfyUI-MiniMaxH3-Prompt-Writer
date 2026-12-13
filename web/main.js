@@ -2889,8 +2889,9 @@ function placeImageSystemEditor(settingsOpen) {
   if (inline) syncSystemPromptEditor("image");
 }
 
-function setSettingsOpen(open, returnFocus = true) {
+function setSettingsOpen(open, returnFocus = true, provider) {
   if (!studio) return;
+  if (!open && returnFocus && studio.returnToNode) return closeStudio();
   if (open) studio.settingsOpener = document.activeElement;
   else clearPendingKeys();
   setOtherModelsPopover(false);
@@ -2905,7 +2906,9 @@ function setSettingsOpen(open, returnFocus = true) {
   }
   studio.settingsPane = null;
   studio.root.querySelector("[data-settings-scroll]").scrollTop = 0;
-  studio.root.querySelector("[data-close-settings]").hidden = !open;
+  const back = studio.root.querySelector("[data-close-settings]");
+  back.hidden = !open;
+  back.querySelector("span").textContent = studio.returnToNode ? " to node" : " to Generate";
   studio.root.querySelector("[data-settings-view]").hidden = !open;
   studio.root.querySelectorAll("[data-generate-view]").forEach((element) => { element.hidden = open; });
   studio.root.querySelector("[data-open-settings-header]").hidden = open;
@@ -2913,7 +2916,13 @@ function setSettingsOpen(open, returnFocus = true) {
   placeImageSystemEditor(open);
   if (open) {
     studio.book?.historyView?.measure();
-    if (selectedProvider) studio.settingsProvider = selectedProvider;
+    // A shortcut from the canvas opens a page, not a new Writer selection.
+    const page = provider || selectedProvider;
+    if (page && page !== studio.settingsProvider) {
+      rememberRuntimePreferences();
+      studio.settingsProvider = page;
+      applyRuntimePreferences(page);
+    }
     renderInferenceSettings();
     syncRuntimeSummary();
     syncSystemPromptEditors();
@@ -4570,7 +4579,8 @@ function openStudio() {
   document.body.classList.add("h3ps-modal-open");
   modal.tabIndex = -1;
   updateBriefLayout();
-  scheduleStudioFocus(() => modal.querySelector("button[data-close-studio]:not([hidden])") || modal);
+  scheduleStudioFocus(() => modal.querySelector("[data-close-settings]:not([hidden])") ||
+    modal.querySelector("button[data-close-studio]:not([hidden])") || modal);
 }
 
 function closeStudio() {
@@ -4583,6 +4593,9 @@ function closeStudio() {
   studio.book?.close();
   studio.sequence?.leave();
   studioFocusEpoch++;
+  const returnToNode = studio.returnToNode;
+  const provider = studio.settingsProvider;
+  studio.returnToNode = null;
   setSettingsOpen(false, false);
   setOtherModelsPopover(false);
 
@@ -4597,6 +4610,7 @@ function closeStudio() {
   if (studio.root.contains(document.activeElement)) document.activeElement.blur();
   if (!focusAvailableControl(studioReturnFocus)) focusAvailableControl(app.canvas?.canvas);
   studioReturnFocus = null;
+  returnToNode?.(provider === "direct" ? "gguf" : provider);
 }
 
 function syncLauncherVisibility(hidden = app.extensionManager?.setting?.get(HIDE_LAUNCHER_SETTING) === true) {
@@ -4819,6 +4833,11 @@ const writerHost = {
   beginImport:mediaBarrier(app, () => workflowRevision),
   icon, assetGrid:(...args) => assetGrid(...args,false), models:nodeModels,
   register(node,view) { writerViews.set(node,view); },
+  openProviderSettings(family, back) {
+    openStudio();
+    studio.returnToNode = back;
+    setSettingsOpen(true, true, settingsProviderFor({family}));
+  },
   capture(node) {
     // ComfyUI's mouseup snapshot precedes a DOM button's click; textareas
     // use native undo and can be missed altogether until the next canvas edit.

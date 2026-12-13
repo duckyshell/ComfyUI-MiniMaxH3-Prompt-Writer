@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 (Comfy Registry only)
+
+- Set up providers in Writer Settings and return to the node to choose a model.
+- Only one **Generate now** request runs at a time. Cancelling it or removing the node leaves other requests alone.
+
 ## 0.5.0 - 2026-12-13
 
 - Added the [H3 Prompt Writer node](docs/WRITER_NODE.md). Pass your own text and media to H3 or generate a prompt from your brief when the workflow runs.

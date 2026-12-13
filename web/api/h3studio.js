@@ -44,7 +44,7 @@ export const getSystemPrompt = (mode) => request(`/system-prompt/${encodeURIComp
 export const assemble = (payload) => post("/assemble", payload);
 // Inference can outlast ComfyUI's default response-header timeout.
 export const generate = (payload) => post("/generate", payload, { timeoutMs: null });
-export const cancel = () => post("/cancel");
+export const cancel = session => post(session ? `/cancel?session_id=${encodeURIComponent(session)}` : "/cancel");
 export const unloadModel = (target = {}) => post("/unload", target);
 export const refine = (payload) => post("/refine", payload, { timeoutMs: null });
 

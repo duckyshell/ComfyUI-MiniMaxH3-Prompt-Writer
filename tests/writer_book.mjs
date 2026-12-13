@@ -1,7 +1,36 @@
 import test from "node:test";
+import { frameLabel, tabLayout, tabWindow, workContents } from "../web/book_ui.js";
 import assert from "node:assert/strict";
 import { currentWork, newBook, freshWork, restoreChoice, mediaRefs, snapshot, fromSnapshot, fromTextDraft, matchingEntries } from "../web/writer_book.js";
 import { createBookStorage } from "../web/book_storage.js";
+
+test("a narrow toolbar shows whole neighbors without hiding the active tab", () => {
+  const tabs = [200,60,130,110,65,68,69,178,205,192];
+  assert.deepEqual(tabWindow([],0,120),[0,0]);
+  assert.deepEqual(tabWindow(tabs,2,193),[1,3]);
+  assert.deepEqual(tabWindow(tabs,2,192),[2,3]);
+  assert.deepEqual(tabWindow(tabs,9,62,7),[9,10]);
+  assert.deepEqual(tabWindow(tabs,1,1450,9),[0,tabs.length]);
+  for (const width of [145,188,270,367,410,493,750,920]) {
+    for (let active=0; active<tabs.length; active++) {
+      const [start,end] = tabWindow(tabs,active,width,5);
+      assert(start <= active && active < end);
+      const used = tabs.slice(start,end).reduce((sum,w)=>sum+w+3,-3);
+      assert(used <= width || end-start === 1);
+      assert(start === 0 || used + tabs[start-1] + 3 > width);
+      assert(end === tabs.length || used + tabs[end] + 3 > width);
+    }
+  }
+});
+
+test("save summaries reflect the actual media and never show video controls for an image", () => {
+  const e = { space:"video", mode:"Reference", brief:"  ", prompt:"Dawn", media:[{}], duration:8, ratio:"16:9" };
+  assert.equal(workContents(e),"Prompt · 1 file · 8s · 16:9");
+  assert.equal(workContents({...e, space:"image", media:[{},{}],brief:"Fog"}),"Brief · Prompt · 2 files");
+  assert.equal(workContents({...e, space:"image", media:[],brief:"Fog",prompt:""}),"Brief");
+  assert.equal(frameLabel({...e, space:"image", imageTask:"edit"}),"Image Edit");
+  assert.equal(frameLabel(e),"Reference");
+});
 
 const uid = () => crypto.randomUUID();
 const store = () => {
@@ -14,7 +43,9 @@ test("new tabs are blank; a duplicate owns its text, sequence and media order", 
   const b = book(), work = currentWork(b);
   work.media = mediaRefs([{id:"a", version_key:"v", filename:"a", content_url:"temporary"}, {id:"b"}]);
   const blank = freshWork(b,uid);
-  assert.equal(blank.name,"Prompt 2");
+  assert.equal(blank.name,"New Prompt");
+  b.groups.video.next = 12;
+  assert.equal(freshWork(b,uid).name,"New Prompt");
   assert.deepEqual(blank.media,[]);
   assert.equal(blank.drafts.Reference.brief,"");
   assert.equal(blank.drafts.I2VA.prompt,"");
@@ -98,4 +129,93 @@ test("Image Edit JSON enters its own tab without borrowing any existing attachme
   assert.equal(imported.drafts.H3Image.brief,"");
   assert.deepEqual(imported.media,[]);
   assert.equal(currentWork(b,"image").media[0].id,"wrong");
+});
+
+import { finishJob, jobRefs } from "../web/book_queue.js";
+
+test("results belong to the submitting tab; newer edits go to History instead", () => {
+  const b=book(), a=currentWork(b);
+  a.media=[{version_key:"old",mode:"Reference"}];
+  const queued=snapshot(a,{uid,type:"generate",model:"first"});
+  const sub=freshWork(b,uid,a);
+  b.groups.video.tabs.push(sub); b.groups.video.active=sub.id;
+  assert.equal(finishJob(b,queued,a.id,"answer","meta"),a);
+  assert.equal(currentWork(b).drafts.Reference.prompt,"one");
+  assert.equal(a.drafts.Reference.prompt,"answer");
+  const second=snapshot(sub,{uid,type:"refine",model:"second",instruction:"lighter"});
+  sub.drafts.Reference.brief="new idea";
+  assert.equal(finishJob(b,second,sub.id,"old result","meta"),null);
+  assert.equal(sub.drafts.Reference.prompt,"one");
+  assert.equal(b.recent[0].brief,"alpha");
+  assert.equal(b.recent[0].prompt,"old result");
+  assert.deepEqual(jobRefs([{owner:a.id,entry:queued,payload:{api_key:"secret"}}]),[{id:a.id,media:a.media}]);
+  sub.drafts.Reference.brief="alpha";
+  sub.media[0].version_key="crop";
+  assert.equal(finishJob(b,second,sub.id,"old media","meta"),null);
+  assert.equal(b.recent[0].media[0].version_key,"old");
+});
+
+test("rollover never removes a Saved version or applies a stale rewrite", () => {
+  const b=book(), w=currentWork(b);
+  const old=snapshot(w,{uid});
+  b.saved=[old];
+  for(let i=0;i<60;i++) finishJob(b,snapshot(w,{uid,type:"refine"}),w.id,String(i),"meta");
+  assert.equal(b.recent.length,50);
+  assert.equal(b.saved[0].prompt,"one");
+  assert.equal(w.variants.Reference.restore.prompt,"58");
+  assert.equal(w.drafts.Reference.prompt,"59");
+});
+
+test("reopening a profile recovers the successor of a committed in-flight save, but not another writer's stale edits",async () => {
+  const local=store(), id=uid();
+  let resolveSave, n=0, inflightToken;
+  const newer=book(), earlier=structuredClone(newer);
+  currentWork(newer).drafts.Reference.brief="newer";
+  const first=createBookStorage({storage:local,uid,request:({action,token}) => {
+    if (action==="read") return {revision:0};
+    if (n++) return Promise.resolve({revision:2});
+    inflightToken=token;
+    return new Promise(resolve=>{resolveSave=resolve;});
+  },
+    onSaved:()=>{},onError:assert.fail});
+  await first.open();
+  const writing=first.write(earlier,true);
+  first.write(newer);
+  const retry=token=>createBookStorage({storage:local,uid,request:async()=>({revision:1,book:earlier,token}),onError:assert.fail});
+  assert.deepEqual(await retry(inflightToken).open(),newer);
+  assert.deepEqual(await retry(id).open(),earlier);
+  resolveSave({revision:1});
+  await writing;
+});
+
+test("inference never reuses a stale server epoch or begins a text-only job without one", async () => {
+  const calls=[];
+  const storage=createBookStorage({storage:store(),uid,request:async d => {
+    calls.push(d);
+    return d.action==="read" ? {revision:1,epoch:"first"} : {session_id:"new-session",epoch:"other"};
+  },onError:assert.fail});
+  await storage.open();
+  assert.deepEqual((await storage.restore([])).assets,[]);
+  await assert.rejects(storage.restore([],true),{code:"WRITER_RESTARTED"});
+  assert.deepEqual(calls.map(c=>c.action),["read","restore","release"]);
+  assert.equal(calls[1].frozen,true);
+});
+
+test("tab overflow reserves controls before placement and does not change the close pitch", () => {
+  for (const ideal of [157,176]) {
+    for (const firstHidden of [2,3,4,5,10,20]) {
+      const row = (ideal + 3)*(firstHidden - 1)-3;
+      for (const width of [row-0.1,row,row+1,row+ideal]) {
+        const n = firstHidden;
+        const { overflow, available, slot } = tabLayout(n,width,ideal,72);
+        assert.equal(overflow,true);
+        const [start,end] = tabWindow(Array(n).fill(slot),n-1,available,0);
+        assert.equal(end,n);
+        assert.ok((end-start)*(slot+3)-3 <= available);
+        assert.ok(start>0);
+        if (width>=row) assert.equal(tabLayout(n-1,width,ideal,72).overflow,false);
+        if (width>=ideal+72) assert.equal(slot,ideal);
+      }
+    }
+  }
 });

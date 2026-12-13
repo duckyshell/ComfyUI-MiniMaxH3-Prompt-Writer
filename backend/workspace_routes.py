@@ -23,6 +23,7 @@ def register_workspace_routes(routes, host):
             action = body["action"]
             if action == "read":
                 result = await asyncio.to_thread(book.read)
+                result["epoch"] = host.WRITER_EPOCH
                 result["scope"] = hashlib.sha256(str(book.root).encode()).hexdigest()[:32]
             elif action == "write":
                 result = await asyncio.to_thread(book.commit, body["revision"], body["book"], body["token"])
@@ -44,7 +45,7 @@ def register_workspace_routes(routes, host):
                 media.STORE.touch(sid)
                 if frozen:
                     host.FROZEN_SESSIONS.add(sid)
-                result = {"session_id": sid, "assets": media.STORE.list(sid)}
+                result = {"session_id": sid, "assets": media.STORE.list(sid), "epoch": host.WRITER_EPOCH}
             elif action in {"pin", "release"}:
                 sid = str(UUID(body["session_id"]))
                 if not host._claim_media_mutation(sid):

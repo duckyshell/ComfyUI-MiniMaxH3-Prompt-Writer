@@ -1,3 +1,4 @@
+import { createBookQueue } from "./book_queue.js";
 import { createBookHistory } from "./book_history.js";
 import { createWriterWorkspace } from "./writer_workspace.js";
 import { referenceTextRemapper } from "./reference_labels.js";
@@ -414,7 +415,7 @@ function renderAsset(asset, index) {
     : asset.preview_url
       ? `<span class="h3ps-thumb-backdrop" style="background-image:url('${asset.preview_url}')"></span><img class="h3ps-real-thumb" src="${asset.preview_url}" alt="">`
       : `<div class="h3ps-thumb-art h3ps-tone-${asset.tone || "blue"}"><span></span></div>`;
-  const overlay = asset.type === "video" ? `<span class="h3ps-play">${icon("play", 18)}</span>` : "";
+  const overlay = asset.type === "video" && asset.status !== "missing" ? `<span class="h3ps-play">${icon("play", 18)}</span>` : "";
   const duration = formatDuration(asset.duration);
   return `
     <div class="h3ps-asset" tabindex="0" role="group" aria-label="Media inspector" draggable="${draggable}" data-asset-index="${index}" data-asset-id="${asset.id}" data-replace-label="Replace ${escapeHtml(asset.reference || asset.filename)}">
@@ -1149,10 +1150,11 @@ function restoreDefaultDrafts(event) {
   }
   disarmDraftDefaults();
   studio.modeDrafts = {};
+  studio.book?.resetVariants();
   if (!studio.book) saveModeDrafts(localStorage, studio.modeDrafts);
   restoreModeDraft(studio.mode);
   studio.book?.changed(true);
-  showToast("Default drafts restored", "Saved mode drafts were removed.");
+  showToast("Default drafts restored", "Other tabs, media and saved entries are unchanged.");
 }
 
 function hideToast() {
@@ -1249,16 +1251,16 @@ function writerAttemptIsCurrent(token) {
   return token == null || vramHandoffCoordinator.isWriterAttemptCurrent(token);
 }
 
-async function prepareWriterVram(token) {
+async function prepareWriterVram(token, job) {
   if (token == null) return true;
   studio.vramHandoffInFlight = true;
-  setGenerationState("busy", "Freeing VRAM", "Preparing ComfyUI memory for the prompt model");
+  if (!job) setGenerationState("busy", "Freeing VRAM", "Preparing ComfyUI memory for the prompt model");
   try {
     await releaseComfyVramWhenIdle({
       getStatus,
       freeComfyVram,
-      ollamaHost: studio.ollamaHost,
-      isCurrent: () => writerAttemptIsCurrent(token),
+      ollamaHost: job?.ollamaHost ?? studio.ollamaHost,
+      isCurrent: () => !job?.cancelled && writerAttemptIsCurrent(token),
       onStatus: (status) => {
         studio.gpuMemory = status.gpu_memory || studio.gpuMemory;
         updatePromptResidency(status);
@@ -1269,40 +1271,44 @@ async function prepareWriterVram(token) {
     if (error.code !== "WRITER_PREPARATION_CANCELLED") {
       showToast("Auto VRAM could not prepare memory", error.message, error.details);
     }
-    setGenerationState("idle", "", "");
+    if (!job) setGenerationState("idle", "", "");
     return false;
   } finally {
     studio.vramHandoffInFlight = false;
   }
 }
 
-async function prepareWriterRequest() {
-  const token = writerAutoVramApplies() ? vramHandoffCoordinator.beginWriterAttempt() : null;
-  if (!await inspectDirectRuntime() || !writerAttemptIsCurrent(token)) return false;
-  if (!await prepareWriterVram(token)) return false;
+async function prepareWriterRequest(job) {
+  const token = (job?.auto ?? writerAutoVramApplies()) ? vramHandoffCoordinator.beginWriterAttempt() : null;
+  if (!await inspectDirectRuntime(job?.model) || !writerAttemptIsCurrent(token) || job?.cancelled) return false;
+  if (!await prepareWriterVram(token, job)) return false;
   if (writerAttemptIsCurrent(token)) return true;
-  setGenerationState("idle", "", "");
+  if (!job) setGenerationState("idle", "", "");
   return false;
 }
 
-function markActiveWriterRequest() {
-  studio.activeRequestFamily = studio.selectedModel.family;
-  studio.activeRequestModelId = studio.selectedModel.family === "ollama" ? studio.selectedModel.remote_model : studio.selectedModel.id;
-  studio.activeRequestOllamaHost = studio.selectedModel.family === "ollama" ? studio.ollamaHost : null;
+function markActiveWriterRequest(job) {
+  const model = job?.model || studio.selectedModel;
+  studio.activeRequestFamily = model.family;
+  studio.activeRequestModelId = model.family === "ollama" ? model.remote_model : model.id;
+  studio.activeRequestOllamaHost = model.family === "ollama" ? (job?.ollamaHost ?? studio.ollamaHost) : null;
+  studio.activeRequestLifecycle = model.lifecycle_supported;
 }
 
 function clearActiveWriterRequest() {
+  studio.activeRequestLifecycle = null;
   studio.activeRequestFamily = null;
   studio.activeRequestModelId = null;
   studio.activeRequestOllamaHost = null;
 }
 
 async function unloadWriterModelsBeforeQueue(signal) {
-  const ollamaHost = vramHandoffOllamaHost();
+  if (studio?.book?.queue?.busy) studio.book.queue.interrupt("Superseded by ComfyUI Queue · not resubmitted");
+  const ollamaHost = studio?.activeRequestOllamaHost || vramHandoffOllamaHost();
   const activeRequest = vramHandoffCoordinator.activeWriterRequest();
   const activeFamily = studio?.activeRequestFamily;
   const activeLocal = activeFamily === "gguf"
-    || (activeFamily === "external" && studio?.selectedModel?.lifecycle_supported)
+    || (activeFamily === "external" && studio?.activeRequestLifecycle)
     || (activeFamily === "ollama" && isLocalOllamaHost(studio?.activeRequestOllamaHost || ollamaHost));
   const requiredTargets = [];
   if (activeRequest && activeLocal) {
@@ -1365,7 +1371,7 @@ function syncLifecycleActions() {
   const directStatus = studio.root.querySelector("[data-model-lifecycle]");
   if (directStatus) directStatus.hidden = !studio.promptResidency.direct;
   const activeFamily = studio.activeRequestFamily;
-  const activeLocal = studio.requestBusy && (["gguf", "ollama"].includes(activeFamily) || (activeFamily === "external" && studio.selectedModel?.lifecycle_supported));
+  const activeLocal = (studio.requestBusy || studio.book?.queue?.busy) && (["gguf", "ollama"].includes(activeFamily) || (activeFamily === "external" && studio.activeRequestLifecycle));
   const activeTarget = activeLocal && activeFamily !== "external" ? { family: activeFamily, modelId: studio.activeRequestModelId } : null;
   const background = lifecycleTargets().filter((target) => {
     if (!activeTarget) return true;
@@ -1376,7 +1382,10 @@ function syncLifecycleActions() {
     ? `<details class="h3ps-prompt-models-menu"><summary class="h3ps-memory-action">${icon("memory", 15)}Prompt models · ${background.length}</summary><span>${background.map((target) => lifecycleButtonMarkup(target)).join("")}</span></details>`
     : background.map((target) => lifecycleButtonMarkup(target)).join("");
   slot.innerHTML = `${activeTarget ? lifecycleButtonMarkup(activeTarget, { stop: true }) : ""}${backgroundMarkup}`;
-  slot.querySelectorAll("[data-lifecycle-family]").forEach((button) => button.addEventListener("click", runLifecycleAction));
+  slot.querySelectorAll("[data-lifecycle-family]").forEach((button) => {
+    if (studio.book?.queue?.busy && button.dataset.lifecycleStop !== "true") button.disabled = true;
+    button.addEventListener("click", runLifecycleAction);
+  });
 }
 
 async function releaseComfyVram({ retry = null, requiredFreeMb = null } = {}) {
@@ -1450,7 +1459,7 @@ async function runLifecycleAction(event) {
   const family = button.dataset.lifecycleFamily;
   const modelId = button.dataset.lifecycleModel || null;
   const stop = button.dataset.lifecycleStop === "true";
-  if (stop) setGenerationState("busy", "Stopping & unloading", "Cancelling the request and unloading its prompt model");
+  if (stop && !studio.book?.queue?.busy) setGenerationState("busy", "Stopping & unloading", "Cancelling the request and unloading its prompt model");
   button.disabled = true;
   if (family === "external") {
     const target = studio.promptResidency.external?.find(t => t.model_id === modelId);
@@ -1458,7 +1467,7 @@ async function runLifecycleAction(event) {
     button.textContent = "Unloading…";
   }
   try {
-    await unloadModel({ family, model_id: modelId, ollama_host: family === "ollama" ? studio.ollamaHost : null });
+    await unloadModel({ family, model_id: modelId, ollama_host: family === "ollama" ? (stop ? studio.activeRequestOllamaHost : studio.ollamaHost) : null });
     if (family === "gguf") studio.promptResidency.direct = null;
     else if(family === "external" && !stop) studio.promptResidency.external = (studio.promptResidency.external||[]).map(t=>t.model_id===modelId ? {...t,state:"unloaded",writer_owned:false} : t);
     else if(family === "ollama") studio.promptResidency.ollama = studio.promptResidency.ollama.filter((name) => name !== modelId);
@@ -1478,7 +1487,110 @@ async function runLifecycleAction(event) {
   }
 }
 
+function generatedNotice(result, external, mode, refined = false) {
+  if (result.thinking_fallback) {
+    showToast("Prompt completed", thinkingFallbackMessage(result, "final prompt"), null, null, { dismissOnWorkspaceClick: true });
+  } else if (result.format_repair_applied) {
+    const repairDetail = result.format_repair_multimodal
+      ? "the existing uploaded references were checked again and the prompt was corrected"
+      : `${result.format_repair_method} corrected it without re-uploading media`;
+    showToast("Prompt generated", `The first draft failed ${result.format_repair_reason}; ${repairDetail}.`, null, null, { dismissOnWorkspaceClick: true });
+  } else if (result.format_repair_failure) {
+    showToast("Prompt generated with a format warning", `The first draft failed ${result.format_repair_reason}; the safe repair was rejected because ${result.format_repair_failure}.`, null, null, { dismissOnWorkspaceClick: true });
+  } else {
+    const details = [
+      `${result.total_seconds.toFixed(1)}s`,
+      Number.isFinite(result.tokens_per_second) ? `${result.tokens_per_second.toFixed(1)} tok/s` : null,
+      result.api_provider ? "Reasoning provider managed" : external ? null : `Thinking ${result.thinking ? "on" : "off"}`,
+    ];
+    showToast(mode === "Music3" ? "Caption generated" : refined ? "Prompt rewritten" : "Prompt generated", details.filter(Boolean).join(" · "));
+  }
+  studio.desktopNotifications.notify("Generation finished. Your prompt is ready.");
+  if (result.lifecycle_warning) showToast("Model cleanup", result.lifecycle_warning, null, null, {dismissOnWorkspaceClick:true});
+}
+
+function generationError(error, retry) {
+  if (error.code !== "GENERATION_CANCELLED") studio.desktopNotifications.notify("Generation failed. Open Writer for details.");
+  if (error.code === "GENERATION_CANCELLED") {
+    showToast("Generation cancelled", "The active request stopped.");
+  } else if (error.code === "INSUFFICIENT_FREE_VRAM") {
+    showVramRetry(error, retry);
+  } else if (error.code === "EXTERNAL_VISION_REQUIRED") {
+    showToast("Vision model required", `${error.message} ${error.details?.suggestion || ""}`.trim());
+  } else if (error.code === "CONTEXT_BUDGET_EXCEEDED" && error.details?.suggested_context_profile && studio.selectedModel?.family === "gguf") {
+    const target = error.details.suggested_context_profile;
+    const targetLabel = CONTEXT_LABELS[target] || target;
+    showToast(
+      "More context is needed",
+      `This request needs at least ${targetLabel} context. ${CONTEXT_LABELS[studio.contextProfile]} cannot fit the current references.`,
+      null,
+      { label: `Use ${targetLabel}`, onClick: () => {
+        studio.contextProfile = target;
+        rememberRuntimePreferences();
+        saveUserPreferences(localStorage, studio);
+        syncRuntimeSummary();
+        syncThinkingAvailability();
+      } },
+    );
+  } else {
+    showToast(error.code || "Generation failed", error.message, error.details);
+  }
+}
+
+// Single and Image reuse the host's provider checks and model ownership. Only
+// the request payload is frozen, never the active editor or the model picker.
+function workInference() {
+  return {
+    memory:HOST_CAPABILITIES.comfyMemory, lifecycle:syncLifecycleActions, meta:formatGenerationMeta, cancel,
+    build(type) {
+      const model = studio.selectedModel;
+      if (!model) return showToast("No prompt model selected", "Choose a local model, connect llama.cpp, or configure an API provider.");
+      if (!model.runtime_ready) return showToast("Model setup is incomplete", model.setup_message || "Check model settings.");
+      if (!generationModeIsAvailable()) return;
+      const fields = currentDraftFields();
+      const instruction = studio.root.querySelector("[data-refine-instruction]").value.trim();
+      if (type === "refine" && (!fields.prompt.trim() || !instruction)) {
+        showToast("Refine prompt", "Add a prompt and describe the changes you want.");
+        return;
+      }
+      const payload = (type === "refine" ? buildRefinePayload : buildGeneratePayload)(studio,{
+        creativeBrief:fields.brief, currentPrompt:fields.prompt, instruction, seed:newGenerationSeed(),
+      });
+      return { payload:structuredClone(payload), model:{...model}, ollamaHost:studio.ollamaHost, auto:writerAutoVramApplies() };
+    },
+    prepare:prepareWriterRequest,
+    run(job) {
+      markActiveWriterRequest(job);
+      syncLifecycleActions();
+      const request = job.entry.type === "refine" ? refine(job.payload) : generate(job.payload);
+      return vramHandoffCoordinator.trackWriterRequest(request);
+    },
+    async settle(job) {
+      clearActiveWriterRequest();
+      try { updatePromptResidency(await getStatus(job.ollamaHost)); } catch {}
+      syncLifecycleActions();
+    },
+    paint(result,job) {
+      renderPromptHighlights();
+      if (studio.selectedModel?.id === job.model.id) syncRuntimeSummary(result);
+    },
+    notice(job,result,applied) {
+      if (applied) generatedNotice(result,job.model.family === "external",job.entry.mode,job.entry.type === "refine");
+      else {
+        showToast("New result in History", job.entry.name + " was edited. Your changes are untouched.");
+        studio.desktopNotifications.notify("Generation finished. The result is in History.");
+      }
+    },
+    error(job,error) {
+      const sameWork = () => studio.book.queue.owns(job);
+      if (sameWork()) generationError(error,() => sameWork() && studio.book.queue.submit(job.entry.type));
+      else showToast("Request failed · " + job.entry.name, error.message, error.details);
+    },
+  };
+}
+
 async function startGenerationPreview() {
+  if (studio.book?.queue?.handles()) return studio.book.queue.submit("generate");
   if (studio.vramHandoffInFlight) return;
   if (studio.requestBusy) {
     setGenerationState("busy", "Cancelling", "Stopping after the current token");
@@ -1535,51 +1647,9 @@ async function startGenerationPreview() {
     saveCurrentModeDraft();
     studio.refineRestore = null;
     studio.root.querySelector("[data-refine-restore]").hidden = true;
-    if (result.thinking_fallback) {
-      showToast("Prompt completed", thinkingFallbackMessage(result, "final prompt"), null, null, { dismissOnWorkspaceClick: true });
-    } else if (result.format_repair_applied) {
-      const repairDetail = result.format_repair_multimodal
-        ? "the existing uploaded references were checked again and the prompt was corrected"
-        : `${result.format_repair_method} corrected it without re-uploading media`;
-      showToast("Prompt generated", `The first draft failed ${result.format_repair_reason}; ${repairDetail}.`, null, null, { dismissOnWorkspaceClick: true });
-    } else if (result.format_repair_failure) {
-      showToast("Prompt generated with a format warning", `The first draft failed ${result.format_repair_reason}; the safe repair was rejected because ${result.format_repair_failure}.`, null, null, { dismissOnWorkspaceClick: true });
-    } else {
-      const details = [
-        `${result.total_seconds.toFixed(1)}s`,
-        `${result.tokens_per_second.toFixed(1)} tok/s`,
-        result.api_provider ? "Reasoning provider managed" : external ? null : `Thinking ${result.thinking ? "on" : "off"}`,
-      ];
-      showToast(studio.mode === "Music3" ? "Caption generated" : "Prompt generated", details.filter(Boolean).join(" · "));
-    }
-    studio.desktopNotifications.notify("Generation finished. Your prompt is ready.");
-    if (result.lifecycle_warning) showToast("Model cleanup", result.lifecycle_warning, null, null, {dismissOnWorkspaceClick:true});
+    generatedNotice(result,external,studio.mode);
   } catch (error) {
-    if (error.code !== "GENERATION_CANCELLED") studio.desktopNotifications.notify("Generation failed. Open Writer for details.");
-    if (error.code === "GENERATION_CANCELLED") {
-      showToast("Generation cancelled", "The active request stopped.");
-    } else if (error.code === "INSUFFICIENT_FREE_VRAM") {
-      showVramRetry(error, startGenerationPreview);
-    } else if (error.code === "EXTERNAL_VISION_REQUIRED") {
-      showToast("Vision model required", `${error.message} ${error.details?.suggestion || ""}`.trim());
-    } else if (error.code === "CONTEXT_BUDGET_EXCEEDED" && error.details?.suggested_context_profile && studio.selectedModel?.family === "gguf") {
-      const target = error.details.suggested_context_profile;
-      const targetLabel = CONTEXT_LABELS[target] || target;
-      showToast(
-        "More context is needed",
-        `This request needs at least ${targetLabel} context. ${CONTEXT_LABELS[studio.contextProfile]} cannot fit the current references.`,
-        null,
-        { label: `Use ${targetLabel}`, onClick: () => {
-          studio.contextProfile = target;
-          rememberRuntimePreferences();
-          saveUserPreferences(localStorage, studio);
-          syncRuntimeSummary();
-          syncThinkingAvailability();
-        } },
-      );
-    } else {
-      showToast(error.code || "Generation failed", error.message, error.details);
-    }
+    generationError(error,startGenerationPreview);
   } finally {
     pollingActive = false;
     clearInterval(studio.statusTimer);
@@ -1756,8 +1826,8 @@ function syncActiveModelSummary(runtimeSummary = null) {
   if (runtimeSummary != null) studio.root.querySelector("[data-active-runtime-summary]").textContent = runtimeSummary;
 }
 
-async function inspectDirectRuntime() {
-  if (studio.selectedModel?.family !== "gguf") return true;
+async function inspectDirectRuntime(model = studio.selectedModel) {
+  if (model?.family !== "gguf") return true;
   if (!studio.ggufRuntimeDiagnostics) {
     try {
       await loadGGUFRuntimeDiagnostics();
@@ -2521,8 +2591,9 @@ function placeImageSystemEditor(settingsOpen) {
   if (inline) syncSystemPromptEditor("image");
 }
 
-function setSettingsOpen(open) {
+function setSettingsOpen(open, returnFocus = true) {
   if (!studio) return;
+  if (open) studio.settingsOpener = document.activeElement;
   setOtherModelsPopover(false);
   const selectedProvider = studio.selectedModel?.family === "external" ? "external" : studio.selectedModel?.family === "ollama" ? "ollama" : studio.selectedModel?.family === "api" ? "api" : studio.selectedModel?.family === "gguf" ? "direct" : null;
   if (!open && selectedProvider) studio.settingsProvider = selectedProvider;
@@ -2539,6 +2610,12 @@ function setSettingsOpen(open) {
     syncSystemPromptEditors();
     setSystemPromptProfile(studio.settingsPromptProfile);
     setSystemPromptEditorOpen(false);
+    focusAvailableControl(studio.root.querySelector("[data-close-settings]"));
+  } else {
+    if (returnFocus && !focusAvailableControl(studio.settingsOpener)) {
+      focusAvailableControl(studio.root.querySelector("[data-open-settings-header]"));
+    }
+    studio.settingsOpener = null;
   }
   syncOllamaAutoDetection();
 }
@@ -2609,6 +2686,9 @@ function disconnectExternalServer() {
 }
 
 async function connectConfiguredApiProvider(form) {
+  if (studio.book?.queue?.usesApi) {
+    return showToast("Writer queue active", "Cancel API jobs or wait for them before changing the connection. You can still select another model.");
+  }
   studio.modelSelectionRevision = (studio.modelSelectionRevision || 0) + 1;
   const attempt = (studio.apiConnectionAttempt || 0) + 1;
   studio.apiConnectionAttempt = attempt;
@@ -2644,7 +2724,7 @@ async function connectConfiguredApiProvider(form) {
         reasoning_effort: config.gemini_reasoning_effort,
       },
     });
-    if (studio.apiConnectionAttempt !== attempt || (studio.modelSelectionRevision || 0) !== selectionRevision) {
+    if (studio.book?.queue?.usesApi || studio.apiConnectionAttempt !== attempt || (studio.modelSelectionRevision || 0) !== selectionRevision) {
       if (result.connection.id !== studio.apiProviderConnection?.id) {
         await disconnectApiProvider(result.connection.id).catch(() => {});
       }
@@ -2684,6 +2764,9 @@ async function connectConfiguredApiProvider(form) {
 }
 
 async function disconnectConfiguredApiProvider({ announce = true } = {}) {
+  if (studio.book?.queue?.usesApi) {
+    return showToast("Writer queue active", "Cancel API jobs or wait for them before changing the connection. You can still select another model.");
+  }
   studio.apiConnectionAttempt = (studio.apiConnectionAttempt || 0) + 1;
   const connection = studio.apiProviderConnection;
   const wasSelected = studio.selectedModel?.family === "api";
@@ -2705,6 +2788,9 @@ async function disconnectConfiguredApiProvider({ announce = true } = {}) {
 }
 
 async function chooseApiProviderPreset(preset) {
+  if (studio.book?.queue?.usesApi) {
+    return showToast("Writer queue active", "Cancel API jobs or wait for them before changing the connection. You can still select another model.");
+  }
   if (!API_PROVIDER_UI[preset] || preset === studio.apiProviderConfig.preset) return;
   // Invalidate pending attempts even before the first connection exists.
   void disconnectConfiguredApiProvider({ announce: false });
@@ -2804,7 +2890,7 @@ async function refreshModels() {
       { preserveSettingsProvider: studio.root.classList.contains("is-settings-open") },
     );
     studio.preferencesRestoring = false;
-    if (!studio.requestBusy) setGenerationState("idle", "", "");
+    if (!studio.requestBusy && !studio.book?.queue?.busy) setGenerationState("idle", "", "");
     refreshGGUFRuntimeDiagnostics();
   } catch (error) {
     if (studio.modelDiscoveryAttempt !== attempt || (studio.modelSelectionRevision || 0) !== selectionRevision) return;
@@ -3014,6 +3100,7 @@ async function submitLyricsRefinement() {
 }
 
 async function submitRefinement() {
+  if (studio.book?.queue?.handles()) return studio.book.queue.submit("refine");
   const panel = studio.root.querySelector("[data-refine-panel]");
   const submit = panel.querySelector("[data-refine-submit]");
   const instruction = panel.querySelector("textarea").value.trim();
@@ -3553,6 +3640,7 @@ function createStudio() {
   });
   root.querySelectorAll("[data-clear-menu-toggle], [data-actions-menu-toggle]").forEach(toggle => toggle.addEventListener("click", () => {
     const menu = root.querySelector("[data-clear-menu]");
+    if (menu.hidden) studio.actionsOpener = toggle;
     setClearMenuOpen(menu.hidden);
   }));
   root.querySelector("[data-clear-prompts]").addEventListener("click", () => {
@@ -4004,7 +4092,8 @@ function createStudio() {
   setMusicSystemPromptProfile(studio.musicSystemPromptProfile);
   studio.book = createWriterWorkspace({
     studio, icon, escape:escapeHtml, uid:createSessionId, toast:showToast, fields:currentDraftFields,
-    history:createBookHistory, brief:currentBriefTextarea, copy:copyPromptText,
+    hasCanvas:HOST_CAPABILITIES.workflowMedia,
+    history:createBookHistory, queue:createBookQueue, inference:workInference(), brief:currentBriefTextarea, copy:copyPromptText,
     clearPrompts:clearCurrentPrompts, clearMedia:clearCurrentMedia,
     modified:syncModifiedState, refine:toggleRefine,
     refresh() {
@@ -4012,7 +4101,8 @@ function createStudio() {
       syncRuntimeSummary(); syncSystemPromptEditors();
     },
   });
-  studio.book.open().then(refreshModels);
+  studio.bookLoaded = studio.book.open();
+  studio.bookLoaded.then(refreshModels);
   return studio;
 }
 
@@ -4022,6 +4112,7 @@ function supportsWorkflowMedia() {
 
 async function openFloatingMedia() {
   const current = createStudio();
+  if (current.bookLoaded) await current.bookLoaded;
   const hasMedia = () => current.assets.some(asset => ["image", "video", "audio"].includes(asset.type) && asset.content_url);
   if (!hasMedia()) { openStudio(); showToast("Add media first", ""); return; }
   if (!supportsWorkflowMedia()) { openStudio(); showToast("Workflow canvas unavailable", ""); return; }
@@ -4104,7 +4195,7 @@ function closeStudio() {
   studio.book?.close();
   studio.sequence?.leave();
   studioFocusEpoch++;
-  setSettingsOpen(false);
+  setSettingsOpen(false, false);
   setOtherModelsPopover(false);
 
   modal.removeAttribute("aria-modal");
@@ -4262,6 +4353,7 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     if (!studio.root.querySelector("[data-clear-menu]").hidden) {
       setClearMenuOpen(false);
+      focusAvailableControl(studio.actionsOpener);
       return;
     }
     const guideMenu = studio.root.querySelector("[data-guide-menu]");
@@ -4282,6 +4374,7 @@ document.addEventListener("keydown", (event) => {
       toggle?.focus();
     } else if (runtimeMenu) setRuntimeMenuOpen(runtimeMenu.dataset.runtimeMenu, false, true);
     else if (!studio.root.querySelector("[data-other-models-popover]").hidden) setOtherModelsPopover(false);
+    else if (studio.root.classList.contains("is-settings-open")) setSettingsOpen(false);
     else if (studio.book?.escape()) return;
     else if (studio.fullscreen) setFullscreen(false);
     else closeStudio();

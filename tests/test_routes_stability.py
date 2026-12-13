@@ -80,6 +80,27 @@ class _MultipartRequest(_Request):
 class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
     session_id = "11111111-2222-4333-8444-555555555555"
 
+    async def test_private_generation_protects_owner_but_other_work_can_continue(self):
+        sid = "a0000000-2222-4333-8444-555555555555"
+        with patch.object(routes, "FROZEN_SESSIONS", {sid}), patch.dict(routes.STATE):
+            self.assertFalse(routes._expired_snapshot({"writer_epoch": routes.WRITER_EPOCH, "session_id": sid}))
+            self.assertTrue(routes._expired_snapshot({"writer_epoch": "stale", "session_id": sid}))
+            self.assertFalse(routes._expired_snapshot({"session_id": self.session_id}))
+            request_id = routes._claim_generation_request(sid)
+            self.assertTrue(request_id)
+            self.assertFalse(routes._claim_media_mutation(sid.upper()))
+            self.assertIsNone(routes._claim_generation_request(self.session_id))
+            self.assertTrue(routes._claim_media_mutation(self.session_id))
+            routes._release_media_mutation()
+            await routes.cancel(_Request(query={"session_id": self.session_id}))
+            self.assertFalse(routes._request_cancelled(request_id))
+            await routes.cancel(_Request(query={"session_id": sid}))
+            self.assertTrue(routes._request_cancelled(request_id))
+            routes._release_generation_request(request_id)
+            regular = routes._claim_generation_request(self.session_id)
+            self.assertFalse(routes._claim_media_mutation(sid))
+            routes._release_generation_request(regular)
+
     async def test_workflow_download_preserves_mime_filename_and_bytes_over_http(self):
         with tempfile.TemporaryDirectory() as directory:
             asset = {"filename": "My recording.ogg", "content_revision": 0}

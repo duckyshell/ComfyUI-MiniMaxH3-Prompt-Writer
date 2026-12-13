@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from aiohttp import web
 from server import PromptServer
@@ -87,6 +87,14 @@ def _invalidate_generation_cache(session_id: str, mode: str) -> None:
 
 
 FROZEN_SESSIONS: set[str] = set()
+WRITER_EPOCH = str(uuid4())
+
+
+def _expired_snapshot(body):
+    if "writer_epoch" not in body:
+        return False
+    sid = body.get("session_id")
+    return body["writer_epoch"] != WRITER_EPOCH or not isinstance(sid, str) or sid not in FROZEN_SESSIONS
 
 
 def _media_locked(session_id=None):
@@ -97,7 +105,12 @@ def _media_locked(session_id=None):
     # Only Writer-owned private job snapshots permit concurrent work. Ordinary
     # requests, the active job, cleanup and Sequence retain the full barrier.
     frozen = STATE.get("frozen_session")
-    return not frozen or not session_id or frozen == session_id
+    if not frozen or not session_id:
+        return True
+    try:
+        return frozen == str(UUID(session_id))
+    except (ValueError, TypeError, AttributeError):
+        return True
 
 
 def _generation_busy_error(session_id=None) -> web.Response | None:
@@ -719,6 +732,8 @@ async def generate(request: web.Request) -> web.Response:
         return _error("INVALID_REQUEST", "Thinking and unload_after must be booleans.", status=400)
     if body.get("seed") is not None and (not isinstance(body["seed"], int) or isinstance(body["seed"], bool) or body["seed"] < 0):
         return _error("INVALID_REQUEST", "Seed must be a non-negative integer.", status=400)
+    if _expired_snapshot(body):
+        return _error("WRITER_RESTARTED", "Writer restarted; the request was not sent.", status=409)
     try:
         assembled = assemble_request(body)
     except AssemblyError as error:
@@ -824,7 +839,10 @@ async def generate(request: web.Request) -> web.Response:
 
 @routes.post(f"{ROUTE_PREFIX}/cancel")
 async def cancel(_request: web.Request) -> web.Response:
+    owner = getattr(_request, "query", {}).get("session_id")
     with STATE_LOCK:
+        if owner and STATE.get("frozen_session") != owner:
+            return web.json_response({"cancelled": False, "reason": "other_request"})
         if STATE["active_request_id"] is None:
             return web.json_response({"cancelled": False, "reason": "idle"})
         STATE["phase"] = "cancelling"
@@ -912,6 +930,8 @@ async def refine(request: web.Request) -> web.Response:
     body = await _json_body(request)
     if body is None:
         return _error("INVALID_REQUEST", "Expected a JSON object.", status=400)
+    if _expired_snapshot(body):
+        return _error("WRITER_RESTARTED", "Writer restarted; the request was not sent.", status=409)
     lyrics_request = body.get("mode") == "Music3" and body.get("target") == "lyrics"
     required = ("model_id", "session_id", "mode") if lyrics_request else ("current_prompt", "instruction", "model_id", "session_id", "mode")
     missing = [key for key in required if not body.get(key)]

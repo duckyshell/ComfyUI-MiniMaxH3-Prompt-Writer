@@ -3,7 +3,7 @@
 const PROFILE = "h3ps.book.profile.v2";
 
 export function createBookStorage({ storage, uid, request, onError, onSaved }) {
-  let profile, journal, revision, pending, inflight, timer, last = "", busy = 0, failed;
+  let profile, journal, revision, epoch, pending, inflight, timer, last = "", busy = 0, failed;
   const call = (action, data = {}) => request({ action, profile, ...data });
 
   function recovery() {
@@ -18,6 +18,7 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
     }
     const result = await call("read");
     revision = result.revision;
+    epoch = result.epoch;
     journal = `${PROFILE}.pending.${result.scope || profile}`;
     const local = recovery();
     let book = result.book;
@@ -51,7 +52,10 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
   }
 
   async function flush() {
-    if (inflight) return inflight.promise;
+    if (inflight) {
+      const ok = await inflight.promise;
+      return ok && (pending || inflight) ? flush() : ok;
+    }
     if (!pending) return !failed;
     const next = pending;
     pending = null;
@@ -93,8 +97,15 @@ export function createBookStorage({ storage, uid, request, onError, onSaved }) {
   }
 
   return { open, write, flush, pin, mutation, call, get busy() { return busy > 0; },
-    restore: (assets,frozen = false) => assets.length || frozen ? call("restore",{ assets, frozen })
-      : Promise.resolve({ session_id:uid(), assets:[] }),
+    async restore(assets,frozen = false) {
+      if (!assets.length && !frozen) return { session_id:uid(),assets:[] };
+      const result = await call("restore",{ assets, frozen });
+      if (frozen && result.epoch !== epoch) {
+        this.release(result.session_id);
+        throw Object.assign(new Error("Writer restarted. Reload before sending another prompt."),{code:"WRITER_RESTARTED"});
+      }
+      return result;
+    },
     release: session_id => call("release",{ session_id }).catch(() => {}), // also evicted by session TTL
   };
 }

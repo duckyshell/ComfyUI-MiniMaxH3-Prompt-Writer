@@ -25,19 +25,28 @@ export function createWriterWorkspace(host) {
     uid, storage:localStorage, request:workspaceRequest,
     onError:problem, onSaved:() => { if (!failedOpen && studio.assets.every(a => a.version_key)) warning.hidden = true; },
   });
-  const tabs = createBookTabs({ root, icon, escape, select:id => activate(book.space,id), action,
+  const tabs = createBookTabs({ root, icon, escape, thumbnails, select:id => activate(book.space,id), action,
     rename(id,name) { group().tabs.find(t => t.id === id).name = name; changed(true); } });
   const thumbs = new Map();
   const context = {
     host, current, storage, get book() { return book; }, visible, action, openWork, changed, capture,
-    remember, draw, thumbnails, ready, status, prepare:() => changed(true),
+    remember, draw, thumbnails, ready, status, get switching() { return switching || opening; },
   };
   const historyView = host.history?.(context);
   const queue = host.queue?.(context);
 
+  // Don't submit a generation while the user confirms a filename, renames
+  // a tab or searches History. Preserve the host shortcut in the editor.
+  root.addEventListener("keydown",event => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) &&
+        event.target.closest(".h3ps-tabline,.h3ps-work-menu,.h3ps-history,.h3ps-book-meter,.h3ps-history-toggle,.h3ps-history-save,.h3ps-brief-bookmark")) {
+      event.stopPropagation();
+    }
+  });
+
   function problem(error) {
     warning.hidden = false;
-    warning.textContent = "Not saved · Retry";
+    warning.innerHTML = icon("refresh",15) + " Changes not saved · Retry";
     warning.title = error.message;
     toast("Writer not saved", error.message, null, { label:"Retry", onClick:retry }, {durationMs:12000});
   }
@@ -92,6 +101,8 @@ export function createWriterWorkspace(host) {
   function draw() {
     if (!book || switching || opening) return;
     const advanced = visible();
+    // In Standalone only Reference and Sequence have an Actions tool.
+    find("[data-clear-control]").hidden = !host.hasCanvas && advanced && studio.mode !== "Reference";
     root.classList.toggle("has-work-tabs",advanced);
     tabs.render(group(),advanced,t => queue?.state(t) || status.get(t.id));
     historyView?.sync();
@@ -217,7 +228,7 @@ export function createWriterWorkspace(host) {
   function remember(work, title, detail, index = group().tabs.findIndex(t => t.id === work.id)) {
     capture();
     const after = group().tabs.find(t => t.id === work.id);
-    book.undo = { space:book.space, work, index, after:after ? JSON.stringify(after) : null, until:Date.now()+15000 };
+    book.undo = { space:book.space, work, index, title, after:after ? JSON.stringify(after) : null, until:Date.now()+15000 };
     clearTimeout(undoTimer);
     undoTimer = setTimeout(() => { book.undo = null; changed(true); }, 15000);
     changed(true);
@@ -225,7 +236,7 @@ export function createWriterWorkspace(host) {
   }
 
   async function undo() {
-    if (!ready() || !book.undo) return;
+    if (!ready() || !book.undo || book.undo.until <= Date.now()) return;
     capture();
     const entry = book.undo, {index,replace,fork} = restoreChoice(book,entry);
     const target = book.groups[entry.space];
@@ -284,7 +295,8 @@ export function createWriterWorkspace(host) {
     try {
       const saved = await storage.open();
       book = saved || newBook(studio,localStorage,uid);
-      const interrupted = book.jobs || [];
+      const interrupted = [...book.jobs || [], ...book.interrupted || []];
+      delete book.interrupted;
       book.jobs = [];
       book.undo = null;
       await apply(book.space,current());
@@ -315,6 +327,7 @@ export function createWriterWorkspace(host) {
   return { open, activate, importDraft:value => openWork(fromTextDraft(book,value,uid)), changed, restoreVariant, draw, queue, historyView, storage, ready,
     close() { tabs.dismiss(); historyView?.close(false); changed(true); },
     escape:() => tabs.escape() || historyView?.escape(),
+    resetVariants() { if (book) current().variants = {}; },
     get busy() { return switching || opening || storage.busy; },
   };
 }

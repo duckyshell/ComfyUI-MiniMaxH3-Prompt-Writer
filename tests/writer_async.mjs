@@ -138,7 +138,7 @@ test("an in-flight status response cannot restore busy after generation finishes
     getStatus: () => ++statusCalls === 1 ? status.promise : Promise.resolve({}),
     setGenerationState: (phase) => { api.studio.requestBusy = phase === "busy"; },
   });
-  controller(["draftKey", "startGenerationPreview"], api);
+  controller(["draftKey", "generatedNotice", "generationError", "startGenerationPreview"], api);
   const operation = api.startGenerationPreview();
   await started.promise;
   const oldPoll = poll();

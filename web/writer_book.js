@@ -24,11 +24,11 @@ function draftsFor(space, source, empty) {
   return Object.fromEntries(entries);
 }
 
-function tab(space, ordinal, uid, source = {}, blank = true) {
+function tab(space, uid, source = {}, blank = true) {
   const mode = space === "video" ? (VIDEO.includes(source.mode) ? source.mode : "Reference")
     : space === "image" ? "H3Image" : "Music3";
   return {
-    id:uid(), name:`Prompt ${ordinal}`, mode,
+    id:uid(), name:"New Prompt", mode,
     imageTask:source.imageTask === "edit" ? "edit" : "describe",
     drafts:draftsFor(space, source.modeDrafts, blank), media:[],
     duration:source.durationSeconds || 10, ratio:source.aspectRatio || "16:9",
@@ -43,7 +43,7 @@ function legacy(storage, key) {
 export function newBook(studio, storage, uid) {
   const book = { version:2, space:spaceFor(studio.mode), groups:{}, recent:[], saved:[], undo:null, jobs:[] };
   for (const space of Object.keys(MODES)) {
-    const first = tab(space,1,uid,studio,false);
+    const first = tab(space,uid,studio,false);
     book.groups[space] = { tabs:[first], active:first.id, next:2 };
   }
   const video = currentWork(book,"video");
@@ -56,7 +56,8 @@ export function newBook(studio, storage, uid) {
     const group = book.groups.video;
     for (const old of prior.tabs.slice(0,20)) {
       if (!old || !VIDEO.includes(old.mode)) continue;
-      const restored = tab("video",group.next++,uid,old);
+      const restored = tab("video",uid,old);
+      group.next++;
       if (typeof old.name === "string" && old.name.trim()) restored.name = old.name.trim().slice(0,80);
       group.tabs.push(restored);
       if (old.id === prior.activeId) group.active = restored.id;
@@ -75,8 +76,8 @@ export function newBook(studio, storage, uid) {
 }
 
 export function freshWork(book, uid, copy = null, space = book.space) {
-  const group = book.groups[space], current = currentWork(book,space);
-  const item = tab(space,group.next,uid,{ mode:current.mode, imageTask:current.imageTask });
+  const current = currentWork(book,space);
+  const item = tab(space,uid,{ mode:current.mode, imageTask:current.imageTask });
   if (copy) Object.assign(item, clone(copy), { id:item.id, name:`${copy.name.slice(0,74)} copy` });
   return item;
 }

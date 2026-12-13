@@ -99,3 +99,31 @@ class BookTests(unittest.TestCase):
         for row in [dict(first, id="../source"), dict(first, version_key="../book.json"), dict(first, id=str(uuid4()))]:
             with self.assertRaises(ValueError):
                 self.book.materialize([row])
+
+    def test_request_user_and_browser_profile_have_distinct_storage_roots(self):
+        from types import SimpleNamespace
+        from backend.workspaces import profile_root
+        server = SimpleNamespace(user_manager=SimpleNamespace(get_request_user_id=lambda request: request))
+        with patch("backend.workspaces.folder_paths.get_system_user_directory", create=True, return_value=self.root):
+            a = profile_root("one", server, self.sid)
+            b = profile_root("two", server, self.sid)
+            c = profile_root("one", server, str(uuid4()))
+            self.assertEqual(len({a, b, c}), 3)
+            self.assertTrue(all(path.is_relative_to(self.root) for path in (a, b, c)))
+            with self.assertRaises(ValueError):
+                profile_root("one", server, "../other")
+
+    def test_retry_after_lost_response_and_cleanup_respect_every_live_owner(self):
+        ref = self.picture()
+        token = str(uuid4())
+        body = {"version": 2, "jobs": [ref]}
+        self.assertEqual(self.book.commit(0, body, token), self.book.commit(0, body, token))
+        for rev, owner in enumerate(("undo", "recent", "saved"), 1):
+            self.write([], rev, **{owner: [ref]})
+            self.picture("red")
+            self.book.collect(force=True)
+            self.assertEqual([x.name for x in self.book.versions.iterdir()], [ref["version_key"]])
+            self.assertTrue(self.book.materialize([ref])[1])
+        self.write([], 4)
+        self.book.collect(force=True)
+        self.assertFalse(list(self.book.blobs.iterdir()))

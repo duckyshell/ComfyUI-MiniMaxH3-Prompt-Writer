@@ -1051,7 +1051,8 @@ test("External llama.cpp offers capability-driven two-way Auto VRAM", () => {
   const queueHandoffSource = mainSource.slice(queueHandoffStart, queueHandoffEnd);
   assert.match(queueHandoffSource, /activeFamily === "gguf"/);
   assert.match(queueHandoffSource, /activeFamily === "ollama"/);
-  assert.match(queueHandoffSource, /activeFamily === "external" && studio\?\.selectedModel\?\.lifecycle_supported/);
+  assert.match(queueHandoffSource, /activeFamily === "external" && studio\?\.activeRequestLifecycle/);
+  assert.match(mainSource, /studio\.activeRequestLifecycle = model\.lifecycle_supported/);
 });
 
 test("verified router manual Unload stays visible across residency refreshes",()=>{

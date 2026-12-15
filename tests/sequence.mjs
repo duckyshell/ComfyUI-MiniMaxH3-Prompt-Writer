@@ -277,6 +277,40 @@ async function sequenceFixture(overrides = {}) {
   return {window,root,workspace,assets,errors,requests,copies,click,input,flush};
 }
 
+test("closing Writer keeps active Sequence generation and its results", async (t) => {
+  const pending = deferred(), cancelled = [];
+  let payload, emit;
+  const { window, root, workspace } = await sequenceFixture({
+    run: (request, onEvent) => { payload = request; emit = onEvent; return pending.promise; },
+    cancel: id => cancelled.push(id),
+    error: assert.fail,
+  });
+  t.after(() => window.happyDOM.close());
+  root.classList.add("is-open");
+  const modal = window.document.createElement("section");
+  modal.className = "h3ps-modal";
+  root.append(modal);
+  const scope = vm.createContext({
+    studio: { root, sequence: workspace }, document: window.document,
+    HOST_CAPABILITIES: { windowed: true }, mediaPanelRequest: 0, studioFocusEpoch: 0,
+    studioReturnFocus: null, focusAvailableControl: () => true,
+    setSettingsOpen() {}, setOtherModelsPopover() {},
+  });
+  vm.runInContext(main.match(/^function closeStudio\([^]*?^}/m)[0], scope);
+  const operation = workspace.controller.start();
+  await Promise.resolve();
+  scope.closeStudio();
+  assert.equal(modal.hidden, true);
+  assert.equal(workspace.active, true);
+  assert.equal(workspace.controller.busy, true);
+  assert.deepEqual(cancelled, []);
+  emit({ type: "chunk", operation_id: payload.operation_id, chunk_id: workspace.state.chunks[0].id, prompt: "Finished while hidden" });
+  pending.resolve();
+  await operation;
+  assert.equal(loadSequence(window.localStorage).chunks[0].prompt, "Finished while hidden");
+  assert.equal(workspace.controller.busy, false);
+});
+
 test("selection ends on choose, same assignment, Cancel, Escape and outside click without replacing filled-slot clicks",async()=>{
   const {window,root,workspace,click}=await sequenceFixture();
   const add='[data-seq-global-media] [data-key="references"] [data-seq-action="select-media"]';

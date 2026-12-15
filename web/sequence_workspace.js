@@ -320,7 +320,7 @@ export function createSequenceWorkspace(host) {
     },
     mediaMode:mode=>enabled?"Reference":mode,
     refresh(){ if(enabled && !controller.busy && reconcileMedia(state,host.assets())) persist(); render(); },
-    leave(){controller.leave();selection=null;setReader(false);highlights.clear();},
+    onHide(){setReader(false);highlights.clear();},
     insert(assetId){
       if(!enabled) return false;
       if(controller.busy || reader || selection) return true;

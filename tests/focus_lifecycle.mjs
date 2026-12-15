@@ -23,8 +23,8 @@ function fixture() {
     root,
     mode: "Reference",
     sequence: {
-      leave() {
-        studio.left = true;
+      onHide() {
+        studio.sequenceHidden = true;
       },
     },
   };
@@ -132,7 +132,7 @@ test("a refused media-editor close keeps Writer modal and its workspace active",
   assert.equal(f.api.closeStudio(), false);
   assert.equal(f.root.classList.contains("is-open"), true);
   assert.equal(f.modal.getAttribute("aria-modal"), "true");
-  assert.equal(f.studio.left, undefined);
+  assert.equal(f.studio.sequenceHidden, undefined);
 });
 
 test("verified-model popover declares modality only while open and cancels delayed focus", () => {

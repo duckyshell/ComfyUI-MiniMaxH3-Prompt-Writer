@@ -4591,7 +4591,7 @@ function closeStudio() {
   if (studio.mediaEditor?.close() === false) return false;
   if (studio.mediaComposer?.close() === false) return false;
   studio.book?.close();
-  studio.sequence?.leave();
+  studio.sequence?.onHide();
   studioFocusEpoch++;
   const returnToNode = studio.returnToNode;
   const provider = studio.settingsProvider;

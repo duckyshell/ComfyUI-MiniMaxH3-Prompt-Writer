@@ -8,7 +8,7 @@ H3 Prompt Writer turns a short description and optional references into an edita
 
 Open the Writer window to prepare prompts in ComfyUI. For H3 Video, you can also connect the [H3 Prompt Writer node](docs/WRITER_NODE.md) directly to your workflow. The workflow handles rendering.
 
-ComfyUI extension: **0.5.1** (Comfy Registry only) · **0.5.0** (GitHub) · [Download ZIP](../../releases/download/v0.5.0/H3-Prompt-Writer-ComfyUI-v0.5.0.zip) · [Installation](docs/INSTALLATION.md)
+ComfyUI extension: **0.5.0** (GitHub) · [Download ZIP](../../releases/download/v0.5.0/H3-Prompt-Writer-ComfyUI-v0.5.0.zip) · [Installation](docs/INSTALLATION.md)
 
 Standalone for Windows: **0.1.12** · [Download ZIP](../../releases/download/standalone-v0.1.12/H3-Prompt-Writer-Standalone-Windows-v0.1.12.zip) · [Setup guide](standalone/README.md)
 
@@ -26,7 +26,6 @@ Standalone for Windows: **0.1.12** · [Download ZIP](../../releases/download/sta
 
 ## Releases
 
-**v0.5.1** (Comfy Registry only): set up providers in Writer Settings and choose the model on the canvas.\
 **v0.5.0**: H3 Prompt Writer node, tabs, prompt history and a queue for generating and refining prompts.\
 **v0.4.9**: Added H3 Image for text-to-image and image edit prompts.\
 **v0.4.6**: Sequence workspace with Official and Compact output, internal planning, format recovery, shared highlighting, and per-chunk refinement.\

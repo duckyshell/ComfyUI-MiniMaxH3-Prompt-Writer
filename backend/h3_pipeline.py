@@ -84,9 +84,6 @@ def _messages(
                 {"type": "text", "text": binding},
                 {"type": "image", "source": item["reference"], "representation": "ordered video contact sheet"},
             ])
-    content.append({"type": "text", "text": user_text})
-    debug_user_parts.append({"type": "text", "text": user_text})
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
     visual_input_count = image_count + video_sheet_count
     text_tokens = count_text_tokens(system + "\n\n" + user_text)
     fallback_visual_tokens, visual_token_details, vision_budget_applied = estimate_visual_tokens(
@@ -108,6 +105,14 @@ def _messages(
     ) + CONTEXT_SAFETY_TOKENS
     context_tokens = runtime_plan["context_tokens"]
     excess = estimated_input_tokens + reserved_output_tokens - context_tokens
+    if excess > 0 and assembled.get("optional_reminder"):
+        start, end = assembled["optional_reminder"]
+        shorter = user_text[:start] + user_text[end:]
+        saved = text_tokens - count_text_tokens(system + "\n\n" + shorter)
+        if saved >= excess:
+            user_text = shorter
+            estimated_input_tokens -= saved
+            excess -= saved
     if excess > 0:
         required = context_tokens + excess
         family = model_info.get("family")
@@ -141,6 +146,9 @@ def _messages(
                 "suggestion": suggestion,
             },
         )
+    content.append({"type": "text", "text": user_text})
+    debug_user_parts.append({"type": "text", "text": user_text})
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
     return messages, {
         "visual_input_count": visual_input_count,
         "video_frame_count": video_frame_count,

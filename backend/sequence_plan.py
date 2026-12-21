@@ -143,7 +143,7 @@ def parse_plan(text, count, intervals=None, *, mark_continuations=False, boundar
     return steps
 
 
-def interval_context(plan, index, compact=False, *, distinguish=False):
+def interval_context(plan, index, *, distinguish=False):
     """Only allocation is inferred. Actual prompts, not planned past steps, own history."""
     step = plan[index]
     pending = "\n".join(f"- {p['progression']} → {p['ending']}" for i, p in sorted(plan.items()) if i > index) or "None"
@@ -155,6 +155,4 @@ def interval_context(plan, index, compact=False, *, distinguish=False):
             "Accepted prompts and effective media are evidence; this plan is only an allocation. If a planned event has already happened, "
             "continue its achieved state without replay. Fit any following KEEP prompt's opening. "
             + ("Build the description around this interval's own progression. Keep the established identity, setting, camera, sound and ongoing motion. "
-               "Use neighboring clips as evidence, not a prose template. Preserve deliberate holds, exact dialogue and requested repetition. " if distinguish else "")
-            + ("Write the development and ending in natural-language prose, with enough scene context to stand alone.\n" if compact else
-               "Write the development and ending inside the official H3 fields, with enough scene context to stand alone.\n"))
+               "Use neighboring clips as evidence, not a prose template. Preserve deliberate holds, exact dialogue and requested repetition. " if distinguish else ""))

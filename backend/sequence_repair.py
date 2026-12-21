@@ -49,6 +49,7 @@ def media_contract(mode, assets):
 
 def assemble_repair(item, prompt, failure):
     request = copy.deepcopy(item)
+    request.pop("optional_reminder", None)
     mode = item["input"]["mode"]
     compact = item["input"].get("output_format") == "compact"
     payload = {"original_prompt": prompt, "validator_problems": failure.details,

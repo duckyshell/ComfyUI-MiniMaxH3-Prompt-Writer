@@ -2,6 +2,8 @@ import json
 import unittest
 
 from backend.models.contract import ModelError
+from backend.h3_pipeline import _messages
+from backend.sequence_repair import assemble_repair
 from backend.sequence import assemble_chunk, timeline
 from backend.sequence_continuity import (boundary, localize_neighbor, mark_sustained_runs, recent_states,
                                          repeated_neighbor, same_media, split_continuity)
@@ -18,6 +20,33 @@ TAG = f"<continuity>{NOTE}</continuity>"
 
 
 class ContinuityTests(unittest.TestCase):
+    def test_tight_context_only_omits_the_redundant_reminder(self):
+        state = fixtures.draft()
+        state["brief"] = "At 00:05.000 she turns. Repeat this action every ten seconds."
+        state["chunks"][0]["prompt"] = PROMPT
+        step = dict(progression="Repeat the turn", ending="Facing the door")
+        item = assemble_chunk(state, 1, fixtures.body(state), {}, {1: step})
+        full = item["messages"][-1]["content"]
+        start, end = item["optional_reminder"]
+        self.assertIn("Write the development", full[start:end])
+        def build(limit):
+            return _messages(item, {}, "", dict(context_tokens=limit, max_output_tokens=2048), len)
+        messages, info = build(100000)
+        self.assertEqual(messages[-1]["content"][-1]["text"], full)
+        need = info["estimated_input_tokens"] + info["reserved_output_tokens"]
+        messages, info = build(need - 3)
+        actual = messages[-1]["content"][-1]["text"]
+        self.assertEqual(actual, full[:start] + full[end:])
+        for value in (state["brief"], PROMPT, "Honor explicit camera", "conversion example", step["progression"], step["ending"]):
+            self.assertIn(value, actual)
+        self.assertEqual(info["debug_input_sequence"][-1]["parts"][-1]["text"], actual)
+        self.assertEqual(info["estimated_input_tokens"] + info["reserved_output_tokens"], need - (end - start))
+        with self.assertRaises(ModelError) as error:
+            build(need - (end - start) - 1)
+        self.assertEqual(error.exception.code, "CONTEXT_BUDGET_EXCEEDED")
+        repair = assemble_repair(item, PROMPT, ModelError("INVALID", "invalid", {}))
+        self.assertNotIn("optional_reminder", repair)
+
     def test_trailer_is_private_and_optional(self):
         for sep in ("\n", " "):
             self.assertEqual(split_continuity(PROMPT + sep + TAG), (PROMPT, NOTE))

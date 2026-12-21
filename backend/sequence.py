@@ -273,9 +273,14 @@ def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
                    "Use the three Base fields only. " if text_only else
                    "Use the three Base fields and the selected profile's exact alignment instruction. ")))
     text = f"SEQUENCE INSTRUCTIONS FOR THIS REQUEST\n{state['instructions']}\n\n" + text
+    optional = None
     if action_plan is not None:
-        text += interval_context(action_plan, index, compact=compact,
-                                 distinguish=replacing or request_note or step.get("sustained"))
+        text += interval_context(action_plan, index, distinguish=replacing or request_note or step.get("sustained"))
+        # The format is already specified above and in the output contract.
+        start = len(text)
+        text += ("Write the development and ending in natural-language prose, with enough scene context to stand alone.\n" if compact else
+                 "Write the development and ending inside the official H3 fields, with enough scene context to stand alone.\n")
+        optional = (start, len(text))
     text += "\nCamera continuity: retain the existing viewpoint; no tracking, zoom, pan, dolly or cut unless explicitly requested by the user.\n"
     if mode == "Reference" and not compact:
         text += "Accepted neighboring prompts supply scene context, not a source video. Classify this target using only its effective media: video editing/continuation requires an actual Video asset; keyframe completion applies when First or Last is supplied.\n"
@@ -312,6 +317,7 @@ def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
         text += NOTE_REQUEST
     guide = {"id": "sequence_compact", "title": "Compact video prompt"} if compact else guide_for_mode(mode)
     return {"schema_version": 1, "completion_policy": "single_call", "request_note": request_note, "guide": {k:v for k,v in guide.items() if k != "content"},
+            "optional_reminder": optional,
             "input": {"mode": mode, "output_format": state.get("outputFormat", "official"), "duration_seconds": c["duration"], "aspect_ratio": state["aspectRatio"], "creative_brief": state["brief"],
                       "media_manifest": {"session_id": body["session_id"], "mode": mode, "assets": assets, "valid": True}},
             "media_inputs": inputs, "supporting_guides": [], "system_prompt": {"custom": True, "content": state["instructions"]},

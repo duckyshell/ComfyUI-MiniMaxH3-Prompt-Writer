@@ -13,6 +13,7 @@ from .media import MediaError
 from .models.contract import ModelError
 from .h3_pipeline import validate_media_capabilities
 from .sequence import validate_sequence, snapshot_media, assemble_chunk, timeline, plain_chunk_prompt, normalize_local_timestamps
+from .sequence_continuity import boundary, mark_sustained_runs, split_continuity
 from .sequence_plan import assemble_plan, parse_plan
 from .sequence_repair import assemble_repair, attention_message, preserve_content
 
@@ -64,12 +65,17 @@ async def run_sequence(body, services, emit):
             return result
 
         action_plan = None
+        notes = {}
         if planning_request is not None:
             if services._request_cancelled(request_id):
                 raise ModelError("GENERATION_CANCELLED", "Sequence cancelled.")
             result = await generate(planning_request)
-            steps = parse_plan(result.get("prompt") if isinstance(result, dict) else None, len(targets), [i + 1 for i in targets])
+            steps = parse_plan(result.get("prompt") if isinstance(result, dict) else None, len(targets),
+                               [i + 1 for i in targets], mark_continuations=planning_request["mark_continuations"],
+                               boundary_notes=planning_request["boundary_notes"])
             action_plan = dict(zip(targets, steps))
+            if planning_request["mark_continuations"]:
+                mark_sustained_runs(action_plan, state)
             if result.get("lifecycle_warning"):
                 await emit({"type": "warning", "message": result["lifecycle_warning"]})
         for index in targets:
@@ -78,12 +84,15 @@ async def run_sequence(body, services, emit):
             raw = None
             delivered = False
             current_chunk = {"chunk_id": state["chunks"][index]["id"], "chunk_index": index + 1}
-            item = assemble_chunk(state, index, body, media, action_plan)
+            item = assemble_chunk(state, index, body, media, action_plan, notes)
             await emit({"type": "phase", "phase": "generating", **current_chunk})
             result = await generate(item)
             if not isinstance(result, dict) or not isinstance(result.get("prompt"), str) or not result["prompt"].strip():
                 raise ModelError("EMPTY_GENERATION", "No completed chunk was returned.")
             raw = result["prompt"]
+            note = None
+            if item.get("request_note"):
+                raw, note = split_continuity(raw)
             original_prompt = raw
             repaired = False
             failure = None
@@ -114,6 +123,10 @@ async def run_sequence(body, services, emit):
             if not prompt.strip():
                 raise ModelError("EMPTY_GENERATION", "No completed chunk was returned.")
             state["chunks"][index]["prompt"] = prompt
+            if note and not repaired:
+                record = boundary(prompt, note, state["chunks"][index]["duration"])
+                if record:
+                    notes[index] = record
             await emit({"type": "chunk", **current_chunk, "prompt": prompt, "repair": "applied" if repaired else "not_needed"})
             delivered = True
             if result.get("lifecycle_warning"):

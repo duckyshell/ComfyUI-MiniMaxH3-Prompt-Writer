@@ -10,10 +10,12 @@ from .guides import guide_for_mode
 from .h3_pipeline import _asset_data_uri
 from .media import STORE, parse_session_id
 from .sequence_plan import interval_context
+from .sequence_continuity import (NOTE_REQUEST, automatic_sequence, boundary, conditioning, localize_neighbor, recent_states,
+                                  repeated_neighbor, same_media)
 from .models.contract import ModelError
 from .prompt_audit import REFERENCE_SECTIONS
 from .sequence_repair import media_contract, normalize_image_task_prefix
-from .sequence_output import validate_output, without_literals, LITERAL
+from .sequence_output import validate_output, without_literals, LITERAL, STAMP
 from .sequence_format import COMPACT_CONTRACT, validate_compact
 
 
@@ -82,19 +84,6 @@ def timeline(state):
         result.append({**c, "index": index + 1, "start": start, "end": start + c["duration"]})
         start += c["duration"]
     return result
-
-
-def conditioning(state, index):
-    chunk = state["chunks"][index]
-    refs = list(dict.fromkeys([r for r in state["references"] if r not in chunk["exclusions"]] + chunk["additions"]))
-    items = [(r, "Reference") for r in refs]
-    if index == 0 and state.get("first"):
-        items.insert(0, (state["first"], "First frame"))
-    if index == len(state["chunks"]) - 1 and state.get("last"):
-        items.append((state["last"], "Last frame"))
-    roles = {role for _, role in items}
-    mode = "Reference" if refs else "FL2VA" if {"First frame", "Last frame"} <= roles else "I2VA" if "First frame" in roles else "L2VA" if "Last frame" in roles else "T2VA"
-    return mode, items
 
 
 def snapshot_media(state, session_id):
@@ -186,7 +175,7 @@ def plain_chunk_prompt(text, mode, duration, assets=None, output_format="officia
     return validate_output(normalize_local_timestamps(prompt, duration), mode, duration, assets)
 
 
-def assemble_chunk(state, index, body, media, action_plan=None):
+def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
     compact = state.get("outputFormat", "official") == "compact"
     rows = timeline(state)
     c = rows[index]
@@ -213,6 +202,22 @@ def assemble_chunk(state, index, body, media, action_plan=None):
         raise AssemblyError("INVALID_MEDIA_MANIFEST", "Effective chunk media exceeds H3 Reference limits (9 images, 3 videos, 3 audio, 12 total).")
     previous_index = next((i for i in range(index - 1, -1, -1) if rows[i]["prompt"].strip()), None)
     previous = rows[previous_index]["prompt"] if previous_index is not None else ""
+    step = (action_plan or {}).get(index, {})
+    automatic = bool(action_plan and automatic_sequence(state, body))
+    replacing = automatic and body["action"] == "generate" and bool(c["prompt"].strip())
+    request_note = bool(action_plan and action_plan.get(index + 1, {}).get("sustained")
+                        and same_media(state, index, index + 1))
+    if (replacing and previous_index == index - 1 and same_media(state, index, previous_index)
+            and repeated_neighbor(c["prompt"], previous, c["duration"], rows[previous_index]["duration"])):
+        previous = boundary(previous, step.get("before"), rows[previous_index]["duration"]) or previous
+    changed_reference = (automatic and previous_index is not None
+                         and conditioning(state, previous_index)[0] == "Reference"
+                         and not same_media(state, previous_index, index))
+    if changed_reference:
+        previous = localize_neighbor(previous)
+    text_only = not compact and mode == "T2VA" and bool(
+        action_plan and (replacing or any(s.get("sustained") for s in action_plan.values()))
+    )
     outline = "\n".join(f"C{r['index']} · {r['start']}–{r['end']}s · {r['instruction']}" for r in rows)
     total = rows[-1]["end"]
     position = "only / final" if len(rows) == 1 else "first" if index == 0 else "final" if index == len(rows) - 1 else "middle"
@@ -240,12 +245,19 @@ def assemble_chunk(state, index, body, media, action_plan=None):
               "Its labels and times belong to that preceding clip, not the current target.\n"
             + (f"Preceding global end: {rows[previous_index]['end']}s. "
                f"Gap before current clip: {c['start']-rows[previous_index]['end']}s.\n" if previous_index is not None else "")
-            + f"<preceding_clip>\n{previous or 'None — establish the opening.'}\n</preceding_clip>")
+            + f"<preceding_clip>\n{recent_states(notes, index, previous) or 'None — establish the opening.'}\n</preceding_clip>")
     following = next((p for p in rows[index + 1:] if p["prompt"].strip()), None)
     if following:
+        opening = following["prompt"]
+        if (replacing and following["index"] == index + 2 and same_media(state, index, index + 1)
+                and repeated_neighbor(c["prompt"], opening, c["duration"], following["duration"])):
+            opening = boundary(opening, step.get("after"), following["duration"]) or opening
+        if (automatic and conditioning(state, following["index"] - 1)[0] == "Reference"
+                and not same_media(state, following["index"] - 1, index)):
+            opening = localize_neighbor(opening)
         context += (f"\n\nFOLLOWING KEEP CLIP — approach its opening; do not perform its actions now. "
                     f"Global start: {following['start']}s; gap after current clip: {following['start']-c['end']}s. "
-                    f"Its media labels and times belong to its own request.\n<following_clip>\n{following['prompt']}\n</following_clip>")
+                    f"Its media labels and times belong to its own request.\n<following_clip>\n{opening}\n</following_clip>")
     if body["action"] == "refine":
         context += f"\n\nCURRENT PROMPT\n{c['prompt']}\n\nREFINE INSTRUCTION\n{body['instruction']}"
     text = context + "\n\n" + text
@@ -257,22 +269,49 @@ def assemble_chunk(state, index, body, media, action_plan=None):
              + "Continue from the preceding clip's end state without replaying it. Use only current media labels. "
              + ("Return a standalone natural-language description followed by overall_soundscape and non_diegetic_music. " if compact else
                 "Return the official guide's complete sections for this local clip only. "
-                + ("Include standalone Picture definitions for supplied first/last keyframes; other images define Subjects. " if mode == "Reference" else "Use the three Base fields and the selected profile's exact alignment instruction. ")))
+                + ("Include standalone Picture definitions for supplied first/last keyframes; other images define Subjects. " if mode == "Reference" else
+                   "Use the three Base fields only. " if text_only else
+                   "Use the three Base fields and the selected profile's exact alignment instruction. ")))
     text = f"SEQUENCE INSTRUCTIONS FOR THIS REQUEST\n{state['instructions']}\n\n" + text
     if action_plan is not None:
-        text += interval_context(action_plan, index, compact=compact)
+        text += interval_context(action_plan, index, compact=compact,
+                                 distinguish=replacing or request_note or step.get("sustained"))
     text += "\nCamera continuity: retain the existing viewpoint; no tracking, zoom, pan, dolly or cut unless explicitly requested by the user.\n"
     if mode == "Reference" and not compact:
         text += "Accepted neighboring prompts supply scene context, not a source video. Classify this target using only its effective media: video editing/continuation requires an actual Video asset; keyframe completion applies when First or Last is supplied.\n"
-    text += (COMPACT_CONTRACT if compact else media_contract(mode, assets)) + "\n"
+    if text_only:
+        text += "T2VA has no input images. Start directly with integrated_multimodal_description: [Shot 1]. Omit frame alignment.\n"
+    else:
+        text += (COMPACT_CONTRACT if compact else media_contract(mode, assets)) + "\n"
     example = min(5, c["duration"])
     text += (f"FINAL LOCAL CHECK: all output times belong to 0–{c['duration']} seconds, never the global sequence clock. "
              f"For this {c['start']}–{c['end']}s interval, global {c['start']+example}s would be local "
              f"00:{example:02d}.000, after subtracting {c['start']}s. Translate any actual requested event accordingly; "
-             "this conversion example does not request a new event. Keep media roles exactly as listed for this target. "
-             "An appearance reference is not a first/last frame, even if a neighboring prompt used the same Picture number for a frame.\n")
+             "this conversion example does not request a new event."
+             + ("\n" if text_only else " Keep media roles exactly as listed for this target. "
+             "An appearance reference is not a first/last frame, even if a neighboring prompt used the same Picture number for a frame.\n"))
+    if automatic and compact and mode == "Reference":
+        text += ("Make each clip self-contained. Restate the established appearance, clothing, prop locations "
+                 "and camera movement that still apply, even when citing an image. Honor any explicit changes. "
+                 "Preserve the requested direction of motion relative to the camera across pauses and transitions.\n")
+    if changed_reference and mode == "Reference":
+        text += ("The supplied references have changed. Re-check the current files for identity and appearance. "
+                 "Describe the action now from the previous end state, using the current bindings only. "
+                 "Do not copy the neighboring description or output its labels.\n")
+    if (automatic and mode == "Reference" and previous_index == index - 1 and any(
+                stamp[0] != f"00:{rows[previous_index]['duration']:02d}.000"
+                for stamp in STAMP.finditer(without_literals(previous)))):
+        text += (f"The preceding clip already ended at global {c['start']}s. Its timestamps refer only to that clip. "
+                 "Start with the achieved state after those events. Do not copy its timeline or repeat a completed "
+                 "gesture, pause or line of speech unless explicitly requested. Preserve continuing motion.\n")
+    if replacing:
+        text += ("Regenerate only this interval. Write a fresh rendering of this part of the action. "
+                 "Start with what the viewer sees unfold now. Preserve the actual states at both boundaries. "
+                 "Do not reuse the opening or sentences of the adjacent clips unless the user requires it.\n")
+    if request_note:
+        text += NOTE_REQUEST
     guide = {"id": "sequence_compact", "title": "Compact video prompt"} if compact else guide_for_mode(mode)
-    return {"schema_version": 1, "completion_policy": "single_call", "guide": {k:v for k,v in guide.items() if k != "content"},
+    return {"schema_version": 1, "completion_policy": "single_call", "request_note": request_note, "guide": {k:v for k,v in guide.items() if k != "content"},
             "input": {"mode": mode, "output_format": state.get("outputFormat", "official"), "duration_seconds": c["duration"], "aspect_ratio": state["aspectRatio"], "creative_brief": state["brief"],
                       "media_manifest": {"session_id": body["session_id"], "mode": mode, "assets": assets, "valid": True}},
             "media_inputs": inputs, "supporting_guides": [], "system_prompt": {"custom": True, "content": state["instructions"]},

@@ -449,11 +449,12 @@ class OllamaBackend:
         if limit and runtime_plan["context_tokens"] > limit:
             requested = (context_profile or "auto").lower()
             if requested == "auto" and model_info.get("auto_context_ladder") is True:
+                required = runtime_plan["estimated_input_tokens"] + runtime_plan["reserved_output_tokens"]
                 raise ModelError(
                     "OLLAMA_MODEL_CONTEXT_LIMIT",
                     "This request needs more context than the selected Ollama model supports.",
                     {
-                        "required_context_tokens": runtime_plan["context_tokens"],
+                        "required_context_tokens": max(required, CONTEXT_PROFILES["standard"] if thinking else 0),
                         "model_context_limit": limit,
                         "suggestion": "Remove references, shorten the creative brief, or select a model with a larger context window.",
                     },

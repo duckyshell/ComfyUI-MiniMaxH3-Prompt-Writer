@@ -1,6 +1,6 @@
 import unittest
 
-from backend.context import ContextPlanError, estimate_visual_tokens, plan_context
+from backend.context import ContextPlanError, estimate_visual_tokens, plan_context, sequence_context
 
 
 def request(text="short brief", visual_count=0, mode="T2VA"):
@@ -31,6 +31,41 @@ class ContextPlanTests(unittest.TestCase):
                 "vision_spatial_merge_size": 2,
             },
         }
+
+    def test_auto_reserves_manual_output_even_on_legacy_direct(self):
+        plan = plan_context(request("x" * 30000), {"family": "gguf", "recommended_context": "low"},
+                            requested_context="auto", requested_kv_cache="auto",
+                            requested_output_tokens=6144, thinking=False)
+        self.assertEqual((plan["context_tokens"], plan["max_output_tokens"]), (24576, 6144))
+
+    def test_sequence_grows_once_preserving_media_and_output(self):
+        model = dict(family="ollama", model_context_limit=18000)
+        plan = plan_context(request(), model, requested_context="auto", requested_kv_cache="auto",
+                            requested_output_tokens=2048, thinking=False)
+        item = request("keep reminder and the action", visual_count=8)
+        item["optional_reminder"] = (5, 14)
+        count = lambda text: 11700 + len(text)
+        shorter, grown = sequence_context(item, model, plan, count)
+        self.assertEqual(grown["context_tokens"], 17408)
+        self.assertEqual(shorter["messages"][-1]["content"], "keep and the action")
+        self.assertIn("reminder", item["messages"][-1]["content"])
+        self.assertEqual(shorter["media_inputs"], item["media_inputs"])
+        self.assertEqual(grown["max_output_tokens"], 2048)
+        self.assertEqual(sequence_context(item, model, grown, count), (shorter, grown))
+        self.assertIs(sequence_context(request(), model, grown, len)[1], grown)
+        self.assertEqual(sequence_context(item, model, plan, lambda _: 12800)[1]["context_tokens"], 18000)
+        self.assertIs(sequence_context(item, model, plan, lambda _: 13000)[1], plan)
+        for fixed in ("custom", "standard"):
+            manual = dict(plan, requested_context_profile=fixed)
+            self.assertEqual(sequence_context(item, model, manual, count), (item, manual))
+
+    def test_ollama_auto_preserves_headroom_for_media_thinking_and_sequence(self):
+        model = dict(family="ollama", recommended_context="low", model_context_limit=262144)
+        for item, thinking in ((request("x" * 20000, 1), False), (request(), True),
+                               (dict(request("x" * 20000), completion_policy="single_call"), False)):
+            plan = plan_context(item, model, requested_context="auto", requested_kv_cache="auto", thinking=thinking)
+            self.assertEqual(plan["context_tokens"], 16384)
+            self.assertEqual(plan["max_output_tokens"], 8192 if thinking else 2048)
 
     def test_auto_uses_model_recommendation_and_q8(self):
         result = plan_context(

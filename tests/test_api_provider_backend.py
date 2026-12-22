@@ -175,6 +175,25 @@ class _QuietThreadingHTTPServer(ThreadingHTTPServer):
 
 
 class ApiProviderBackendTests(unittest.TestCase):
+    def test_llama_cpp_usage_and_server_limit_are_scoped_to_the_selected_model(self):
+        connection = self._connection()
+        entry = {"id": "alias", "owned_by": "llamacpp", "meta": {"n_ctx": 16384, "n_ctx_train": 262144}}
+        model = self.backend._model_info(connection, entry)
+        connection.models = [model]
+        self.assertEqual(model["model_context_limit"], 16384)
+        for target in ("alias", "other"):
+            with patch.object(self.backend, "_request_chat_completion_stream") as send:
+                _ApiChatHandler(self.backend, connection, target)(
+                    messages=[], temperature=1, top_p=1, top_k=1, max_tokens=None, seed=None, thinking=False)
+                payload = send.call_args.args[1]
+                self.assertEqual("stream_options" in payload, target == "alias")
+                self.assertNotIn("max_tokens", payload)
+        error = self.backend._http_error("custom", 400, {"error": {
+            "type": "exceed_context_size_error", "n_prompt_tokens": 17580, "n_ctx": 16384}}, {})
+        self.assertEqual(error.code, "API_CONTEXT_EXCEEDED")
+        self.assertEqual(error.details["input_tokens"], 17580)
+        self.assertEqual(error.details["context_tokens"], 16384)
+
     def test_output_budget_is_not_the_shared_context_window(self):
         for fields, output_limit in [
             ({}, None),

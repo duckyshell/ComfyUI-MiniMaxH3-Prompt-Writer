@@ -19,6 +19,7 @@ class _FakeLlamaHandler(BaseHTTPRequestHandler):
     last_completion = None
     slow_started = threading.Event()
     vision = True
+    context = 16384
     reasoning_mode = "off"
     completion_count = 0
 
@@ -37,7 +38,7 @@ class _FakeLlamaHandler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self._json({"status": "ok"})
         elif self.path == "/props":
-            self._json({"n_ctx": 16384, "modalities": {"vision": type(self).vision, "audio": False}})
+            self._json({"n_ctx": type(self).context, "modalities": {"vision": type(self).vision, "audio": False}})
         elif self.path == "/v1/models":
             capabilities = ["completion", "multimodal"] if type(self).vision else ["completion"]
             self._json({"data": [{"id": "gemma-test.gguf", "capabilities": capabilities}]})
@@ -52,6 +53,10 @@ class _FakeLlamaHandler(BaseHTTPRequestHandler):
             return
         type(self).last_completion = payload
         type(self).completion_count += 1
+        if payload.get("model") == "overflow":
+            self._json({"error": {"type": "exceed_context_size_error",
+                                  "n_prompt_tokens": 17580, "n_ctx": 16384}}, 400)
+            return
         if payload.get("model") == "incomplete":
             body = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
             self.send_response(200)
@@ -168,6 +173,27 @@ class ExternalServerBackendTests(unittest.TestCase):
         _FakeLlamaHandler.reasoning_mode = "off"
         _FakeLlamaHandler.completion_count = 0
         self.backend = ExternalServerBackend()
+
+    def test_context_error_reports_the_actual_server_counts_without_retrying(self):
+        with self.assertRaises(ModelError) as error:
+            self.backend._request_chat_completion_stream(self.url, {"model": "overflow"})
+        self.assertEqual(error.exception.code, "CONTEXT_BUDGET_EXCEEDED")
+        self.assertEqual(error.exception.details, {"input_tokens": 17580, "context_tokens": 16384})
+        self.assertEqual(_FakeLlamaHandler.completion_count, 1)
+
+    def test_missing_server_context_is_not_a_confirmed_16k_limit(self):
+        with patch.object(_FakeLlamaHandler, "context", None):
+            model = self.backend.probe_model({"url": self.url})
+        assembled = {
+            "input": {"mode": "T2VA", "duration_seconds": 10},
+            "messages": [{"role": "system", "content": "guide"}, {"role": "user", "content": "x" * 51000}],
+            "media_inputs": [],
+        }
+        plan = self.backend.preflight(model, assembled, context_profile="auto", kv_cache="auto", thinking=False)
+        self.assertFalse(plan["context_limit_known"])
+        self.assertGreater(plan["estimated_input_tokens"], plan["context_tokens"])
+        self.backend.generate(model, assembled, "s", runtime_plan=plan, thinking=False, seed=7, unload_after=False)
+        self.assertEqual(_FakeLlamaHandler.completion_count, 1)
 
     def test_partial_stream_without_terminal_is_rejected(self):
         with self.assertRaises(ModelError) as error:

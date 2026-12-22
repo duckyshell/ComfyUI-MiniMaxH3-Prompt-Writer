@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable
 
-from ..context import ContextPlanError, plan_context
+from ..context import ContextPlanError, estimate_text_tokens, plan_context
 from ..h3_pipeline import run_h3_pipeline, validate_media_capabilities
 from ..native_logging import suppress_known_llama_noise
 from ..runtime_diagnostics import cached_gguf_runtime_diagnostics
@@ -189,6 +189,14 @@ class GGUFBackend:
 
     def _console(self, message: str) -> None:
         _write_console(message)
+
+    def count_sequence_tokens(self, model_info: dict[str, Any], text: str) -> int:
+        with self.lock:
+            if self.model is not None and self.model_id == model_info["id"]:
+                return len(self.model.tokenize(text.encode("utf-8"), add_bos=True))
+        if model_info.get("architecture_adapter") in QWEN_VISION_ADAPTER_IDS:
+            return self._count_preflight_text_tokens(model_info, text)
+        return estimate_text_tokens(text)
 
     def _count_preflight_text_tokens(self, model_info: dict[str, Any], text: str) -> int:
         try:
@@ -549,7 +557,7 @@ class GGUFBackend:
                     seed=seed,
                     on_phase=direct_phase,
                 )
-                if result.get("format_repair_attempted"):
+                if result.get("format_repair_attempted") or result.get("format_repair_failure"):
                     if result.get("format_repair_applied"):
                         self._console(
                             f"Reference correction applied · {int(result.get('format_repair_tokens') or 0)} tokens"
@@ -576,9 +584,6 @@ class GGUFBackend:
                     "max_output_tokens": runtime_plan["max_output_tokens"],
                     "thinking_budget_reduced": runtime_plan["thinking_budget_reduced"],
                     "text_token_source": runtime_plan.get("text_token_source", "estimate"),
-                    "estimated_visual_tokens": runtime_plan.get("estimated_visual_tokens", 0),
-                    "visual_token_details": runtime_plan.get("visual_token_details", []),
-                    "vision_budget_applied": runtime_plan.get("vision_budget_applied", False),
                     "available_context_profiles": runtime_plan.get("available_context_profiles", []),
                 }
             except ModelError as error:

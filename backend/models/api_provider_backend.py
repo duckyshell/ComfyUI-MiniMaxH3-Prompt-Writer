@@ -21,7 +21,7 @@ from ..context import (
 )
 from ..h3_pipeline import run_h3_pipeline, validate_media_capabilities
 from ..version import VERSION
-from .contract import ModelError
+from .contract import ModelError, server_context_error
 from .api_sampling import sampling_parameters, validate_sampling
 
 
@@ -189,7 +189,10 @@ class _ApiChatHandler:
             "stream": True,
         }
         preset = self.connection.preset
-        if preset in {"openai", "gemini", "openrouter"}:
+        if preset in {"openai", "gemini", "openrouter"} or any(
+            model.get("remote_model") == self.model_id and model.get("llama_cpp_server")
+            for model in self.connection.models
+        ):
             payload["stream_options"] = {"include_usage": True}
         if preset == "openai":
             payload["store"] = False
@@ -343,6 +346,10 @@ class ApiProviderBackend:
             return ModelError("API_RATE_LIMITED", "The provider rate limit or quota was reached.", details)
         if status >= 500:
             return ModelError("API_PROVIDER_UNAVAILABLE", "The provider is temporarily unavailable.", details)
+        context_error = server_context_error(remote_error, "API_CONTEXT_EXCEEDED")
+        if context_error:
+            context_error.details.update(details)
+            return context_error
         if "context" in lowered and any(word in lowered for word in ("length", "window", "token", "maximum", "exceed")):
             return ModelError("API_CONTEXT_EXCEEDED", remote_message or "The request exceeds the model context window.", details)
         return ModelError("API_INVALID_REQUEST", remote_message or f"The provider returned HTTP {status}.", details)
@@ -471,6 +478,11 @@ class ApiProviderBackend:
         else:
             thinking = bool(PRESETS[connection.preset]["thinking"])
         context_tokens = self._context_limit(item) or connection.custom_context_tokens
+        llama_cpp = connection.preset == "custom" and item.get("owned_by") == "llamacpp"
+        if llama_cpp and isinstance(item.get("meta"), dict):
+            server_context = item["meta"].get("n_ctx")
+            if type(server_context) is int and server_context > 0:
+                context_tokens = min(context_tokens or server_context, server_context)
         max_output_tokens = self._max_output_tokens(item)
         pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else None
         return {
@@ -490,6 +502,7 @@ class ApiProviderBackend:
             "externally_managed": True,
             "api_connection_id": connection.id,
             "api_preset": connection.preset,
+            "llama_cpp_server": llama_cpp,
             "endpoint": connection.base_url,
             "remote_model": model_id,
             "source_label": f"{PRESETS[connection.preset]['name']} · API provider",

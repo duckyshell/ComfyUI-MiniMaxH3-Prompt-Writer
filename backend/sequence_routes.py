@@ -9,6 +9,7 @@ import sys
 from aiohttp import web
 
 from .assembly import AssemblyError
+from .context import estimate_text_tokens, sequence_context
 from .media import MediaError
 from .models.contract import ModelError
 from .h3_pipeline import validate_media_capabilities
@@ -43,8 +44,7 @@ async def run_sequence(body, services, emit):
         media = snapshot_media(state, body["session_id"])
         assembled = [assemble_chunk(state, i, body, media) for i in targets]
         planning_request = assemble_plan(state, body, targets, timeline(state)) if len(state["chunks"]) > 1 else None
-        # Keep the selected runtime stable; the pipeline checks each actual input
-        # again after the schedule and newly accepted predecessors are available.
+        # Select the runtime once. A chunk can grow after planning and accepting its predecessor.
         if planning_request is not None:
             await emit({"type": "phase", "phase": "planning"})
             assembled.append(planning_request)
@@ -53,7 +53,28 @@ async def run_sequence(body, services, emit):
         model = copy.deepcopy(model)
         for item in assembled:
             validate_media_capabilities(model, item)
+
+        # A Standalone managed server already acquired its fixed window in preflight.
+        adaptive = (plan.get("requested_context_profile") == "auto"
+                    and model["family"] in {"gguf", "ollama"}
+                    and not getattr(backend, "preflight_acquires_runtime", False))
+
         async def generate(item):
+            nonlocal plan
+            if adaptive and item.get("sequence_stage") != "plan":
+                if model["family"] == "gguf":
+                    (item, updated), cancellation = await services._run_thread_worker(
+                        sequence_context, item, model, plan, lambda text: backend.count_sequence_tokens(model, text))
+                    services._propagate_worker_cancellation(cancellation)
+                    if services._request_cancelled(request_id):
+                        raise ModelError("GENERATION_CANCELLED", "Sequence cancelled.")
+                    if updated["context_tokens"] != plan["context_tokens"]:
+                        await services._memory_preflight(backend, model, updated)
+                    plan = updated
+                else:
+                    item, plan = sequence_context(item, model, plan, estimate_text_tokens)
+            if services._request_cancelled(request_id):
+                raise ModelError("GENERATION_CANCELLED", "Sequence cancelled.")
             result, cancellation = await services._run_thread_worker(
                 backend.generate, model, item, body["session_id"], on_cancel=backend.cancel,
                 thinking=body.get("thinking", False), seed=body.get("seed"), unload_after=False,
@@ -139,7 +160,8 @@ async def run_sequence(body, services, emit):
                                          "Its text is kept here. Suggested fix: review it, or Refine / Regenerate this chunk."})
             await emit({"type": "phase", "phase": "failed", **current_chunk})
             details = current_chunk
-            if isinstance(error, ModelError) and error.code == "CONTEXT_BUDGET_EXCEEDED" and isinstance(error.details, dict):
+            if (isinstance(error, ModelError) and isinstance(error.details, dict)
+                    and error.code in {"CONTEXT_BUDGET_EXCEEDED", "API_CONTEXT_EXCEEDED", "INSUFFICIENT_FREE_VRAM"}):
                 details = {**error.details, **current_chunk}
             raise ModelError(getattr(error, "code", "SEQUENCE_FAILED"),
                              f"Chunk {current_chunk['chunk_index']} failed: {error}", details) from error

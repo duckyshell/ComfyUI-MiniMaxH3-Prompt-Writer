@@ -562,6 +562,47 @@ class SequenceBatchTests(unittest.IsolatedAsyncioTestCase):
             _release_generation_request=lambda identity:self.releases.append(identity))
         return services,calls,unloads,model
 
+    async def test_direct_auto_grows_once_or_stops_before_a_chunk_that_cannot_load(self):
+        for blocked in (False, True):
+            with self.subTest(blocked=blocked):
+                services, calls, unloads, _ = self.services()
+                prepare = services._prepare_generation_runtime
+                sizes, events = [], []
+
+                async def auto(*args):
+                    model, backend, _ = await prepare(*args)
+                    backend.count_sequence_tokens = lambda model, text: 15000 if calls else 2000
+                    return model, backend, dict(requested_context_profile="auto", context_tokens=16384,
+                                                max_output_tokens=2048, reserved_output_tokens=2560,
+                                                available_context_profiles=["standard", "extended"])
+
+                async def memory(backend, model, plan):
+                    sizes.append((len(calls), plan["context_tokens"]))
+                    if blocked:
+                        raise ModelError("INSUFFICIENT_FREE_VRAM", "Too little VRAM", {"shortfall_mb": 400})
+
+                async def emit(event):
+                    events.append(event)
+
+                services._prepare_generation_runtime = auto
+                services._memory_preflight = memory
+                if blocked:
+                    with self.assertRaises(ModelError) as raised:
+                        await run_sequence(body(), services, emit)
+                    self.assertEqual(raised.exception.code, "INSUFFICIENT_FREE_VRAM")
+                    self.assertEqual(raised.exception.details["shortfall_mb"], 400)
+                    self.assertEqual(raised.exception.details["chunk_index"], 2)
+                    self.assertEqual([e["chunk_id"] for e in events if e["type"] == "chunk"], ["c0"])
+                    self.assertEqual(len(calls), 1)
+                else:
+                    await run_sequence(body(), services, emit)
+                    self.assertEqual([opts["runtime_plan"]["context_tokens"] for _, _, opts in calls],
+                                     [16384, 24576, 24576])
+                self.assertEqual((self.prepare_count, len(self.plan_calls)), (1, 1))
+                self.assertEqual(sizes, [(1, 24576)])
+                self.assertEqual(unloads, ["batch"])
+                self.assertEqual(self.releases, ["lease"])
+
     async def test_missing_order_completed_preserved_one_prepare_and_cleanup(self):
         services,calls,unloads,model=self.services();state=draft();state["chunks"][0]["prompt"]="manual first";events=[]
         async def emit(event):

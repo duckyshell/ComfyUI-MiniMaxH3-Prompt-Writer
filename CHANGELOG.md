@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- In Auto, Ollama and Direct GGUF can expand the context for later Sequence chunks. Writer keeps your Reference draft if a format correction fails or won't fit.
+
 ## 0.5.1 (Comfy Registry only)
 
 - Set up providers in Writer Settings and return to the node to choose a model.

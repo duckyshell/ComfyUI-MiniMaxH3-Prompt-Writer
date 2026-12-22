@@ -45,7 +45,7 @@ You can try other Ollama vision models when Ollama reports the required image ca
 
 ## Context and Thinking
 
-Leave **Context (tokens)** empty for Auto. Writer estimates the assembled request and selects 8K, 16K, or 24K. To use less memory or fit a larger Sequence, enter an exact token count, including values above 24K. Writer sends it as `num_ctx` and checks that the input and reply fit within it and that it respects the model's reported limit. Ollama controls KV cache and GPU/CPU placement.
+Leave **Context (tokens)** empty for Auto. Writer reserves space for the input and reply. Auto uses up to 24K and can choose intermediate sizes to save memory on text requests. In Sequence, it checks each chunk as the plan and previous prompts become available. Growing the context can briefly reload the model. To use less memory or fit a larger Sequence, enter an exact token count, including values above 24K. Writer sends it as `num_ctx` and checks that the input and reply fit within it and that it respects the model's reported limit. Ollama controls KV cache and GPU/CPU placement.
 
 The **Thinking** switch is available only when the selected Ollama model reports thinking support. When enabled, Auto reserves the larger reasoning and final-output budget before choosing context.
 

@@ -411,9 +411,30 @@ class OllamaBackendTests(unittest.TestCase):
             )
         self.assertEqual(manual.exception.code, "OLLAMA_MODEL_CONTEXT_LIMIT")
 
-    def test_auto_context_rejects_a_request_larger_than_the_model_limit(self):
+    def test_auto_context_between_presets_fits_before_rounding(self):
         assembled = self._assembled()
         assembled["messages"][1]["content"] = "x" * 20_000
+        model = self._model()
+        for limit, expected in ((10000, 10000), (12288, 10240), (32768, 16384)):
+            plan = self.backend.preflight(dict(model, model_context_limit=limit), assembled,
+                                          context_profile="auto", kv_cache="auto", thinking=False)
+            self.assertEqual(plan["context_tokens"], expected)
+            self.assertEqual(plan["requested_context_profile"], "auto")
+            self.assertEqual(plan["max_output_tokens"], 2048)
+            self.assertLessEqual(plan["estimated_input_tokens"] + plan["reserved_output_tokens"], plan["context_tokens"])
+
+    def test_short_text_can_save_memory_without_shrinking_custom_guides(self):
+        assembled = self._assembled()
+        assembled["messages"][0]["content"] = "x" * 17500
+        model = dict(self._model(), model_context_limit=32768)
+        for custom, expected in ((False, 9216), (True, 16384)):
+            assembled["system_prompt"] = {"custom": custom}
+            plan = self.backend.preflight(model, assembled, context_profile="auto", kv_cache="auto", thinking=False)
+            self.assertEqual(plan["context_tokens"], expected)
+
+    def test_auto_context_rejects_a_request_larger_than_the_model_limit(self):
+        assembled = self._assembled()
+        assembled["messages"][1]["content"] = "x" * 30_000
 
         with self.assertRaises(ModelError) as raised:
             self.backend.preflight(
@@ -422,7 +443,7 @@ class OllamaBackendTests(unittest.TestCase):
             )
 
         self.assertEqual(raised.exception.code, "OLLAMA_MODEL_CONTEXT_LIMIT")
-        self.assertEqual(raised.exception.details["required_context_tokens"], 16384)
+        self.assertGreater(raised.exception.details["required_context_tokens"], 12288)
         self.assertEqual(raised.exception.details["model_context_limit"], 12288)
 
     def test_rejects_provider_managed_kv_and_unreported_thinking(self):

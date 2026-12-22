@@ -150,6 +150,57 @@ def non_thinking_output_tokens(assembled: dict[str, Any]) -> int:
     return MUSIC_OUTPUT_TOKENS if mode == "Music3" else STANDARD_OUTPUT_TOKENS
 
 
+def _ollama_window(required: int, limit: int) -> tuple[str, int]:
+    """Round up to a Ki-token boundary without exceeding a non-aligned model limit."""
+    size = min(limit, math.ceil(required / 1024) * 1024)
+    profile = next((name for name, tokens in CONTEXT_PROFILES.items() if tokens == size), "custom")
+    return profile, size
+
+
+def sequence_context(
+    item: dict[str, Any],
+    model: dict[str, Any],
+    plan: dict[str, Any],
+    count_text: Callable[[str], int],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Grow local Auto only when the actual request no longer fits the batch window."""
+    if plan.get("requested_context_profile") != "auto" or model.get("family") not in {"ollama", "gguf"}:
+        return item, plan
+    current = plan["context_tokens"]
+    overhead = estimate_visual_tokens(item, model)[0] + CHAT_TEMPLATE_OVERHEAD_TOKENS + plan["reserved_output_tokens"]
+    required = count_text(_assembled_text(item)) + overhead
+    # Keep the same prompt format across chunks that exceed the original window,
+    # even after a previous chunk caused a resize.
+    initial = plan.get("initial_context_tokens", current)
+    if required <= initial:
+        return item, plan
+
+    # Discard only the redundant format reminder, keeping the original snapshot intact.
+    if item.get("optional_reminder"):
+        start, end = item["optional_reminder"]
+        *prefix, user = item["messages"]
+        content = user["content"]
+        user = dict(user, content=content[:start] + content[end:])
+        item = dict(item, messages=[*prefix, user], optional_reminder=None)
+        required = count_text(_assembled_text(item)) + overhead
+    if required <= current:
+        return item, plan
+
+    profiles = plan["available_context_profiles"]
+    ceiling = max(CONTEXT_PROFILES[name] for name in profiles)
+    if model["family"] == "ollama":
+        ceiling = min(ceiling, model.get("model_context_limit") or ceiling)
+    if required > ceiling:
+        # The pipeline reports the precise shortfall and available settings.
+        return item, plan
+    if model["family"] == "ollama":
+        profile, size = _ollama_window(required, ceiling)
+    else:
+        profile = next(name for name in profiles if CONTEXT_PROFILES[name] >= required)
+        size = CONTEXT_PROFILES[profile]
+    return item, dict(plan, initial_context_tokens=initial, context_profile=profile, context_tokens=size)
+
+
 def plan_context(
     assembled: dict[str, Any],
     model_info: dict[str, Any],
@@ -224,30 +275,30 @@ def plan_context(
         LOCAL_THINKING_OUTPUT_TOKENS if thinking else non_thinking_output_tokens(assembled)
     )
     minimum_required = estimated_input_tokens + desired_output_tokens + CONTEXT_SAFETY_TOKENS
-    automatic_ladder = automatic and model_info.get("auto_context_ladder") is True
-    if automatic and thinking:
+    if automatic:
         minimum_tier_tokens = max(
             CONTEXT_PROFILES[profile],
-            CONTEXT_PROFILES["standard"],
+            CONTEXT_PROFILES["standard"] if thinking else 0,
             minimum_required,
         )
         profile = next(
             (name for name in available_profiles if CONTEXT_PROFILES[name] >= minimum_tier_tokens),
             available_profiles[-1],
         )
-    elif automatic_ladder:
-        minimum_tier_tokens = max(
-            CONTEXT_PROFILES[profile],
-            minimum_required,
-        )
-        profile = next(
-            (name for name in available_profiles if CONTEXT_PROFILES[name] >= minimum_tier_tokens),
-            available_profiles[-1],
-        )
-    elif automatic and profile == "low" and minimum_required > CONTEXT_PROFILES["low"]:
-        profile = "standard" if "standard" in available_profiles else available_profiles[-1]
-    if profile != "custom":
         context_tokens = CONTEXT_PROFILES[profile]
+        if model_info.get("family") == "ollama":
+            # A byte estimate is least reliable on long, dense or custom input.
+            # Only trim spare KV space on short text with the built-in guide.
+            limit = model_info.get("model_context_limit") or context_tokens
+            short_text = (
+                not visual_input_count and not thinking
+                and assembled.get("completion_policy") != "single_call"
+                and not (assembled.get("system_prompt") or {}).get("custom")
+                and sum(len(m["content"].encode("utf-8")) for m in assembled.get("messages", [])
+                        if m.get("role") == "user" and isinstance(m.get("content"), str)) <= 2048
+            )
+            if minimum_tier_tokens <= min(limit, context_tokens) and (short_text or context_tokens > limit):
+                profile, context_tokens = _ollama_window(minimum_tier_tokens, limit)
     if context_tokens < CONTEXT_PROFILES["standard"] and thinking:
         raise ContextPlanError(
             "THINKING_DISABLED_LOW_CONTEXT",

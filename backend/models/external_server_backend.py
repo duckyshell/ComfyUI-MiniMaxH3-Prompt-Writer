@@ -14,7 +14,7 @@ from ..context import (
     estimate_text_tokens,
 )
 from ..h3_pipeline import run_h3_pipeline, validate_media_capabilities
-from .contract import ModelError
+from .contract import ModelError, server_context_error
 from .external_lifecycle import RouterLifecycle
 
 
@@ -264,6 +264,9 @@ class ExternalServerBackend:
                     data = {}
                 remote_error = data.get("error") if isinstance(data, dict) else None
                 message = remote_error.get("message") if isinstance(remote_error, dict) else None
+                context_error = server_context_error(remote_error, "CONTEXT_BUDGET_EXCEEDED")
+                if context_error:
+                    raise context_error
                 raise ModelError(
                     "EXTERNAL_SERVER_ERROR",
                     self._redact(message) if message else f"The llama.cpp server returned HTTP {response.status}.",
@@ -341,7 +344,7 @@ class ExternalServerBackend:
         }
 
     @staticmethod
-    def _context_tokens(props: dict[str, Any]) -> int:
+    def _context_tokens(props: dict[str, Any]) -> int | None:
         candidates = (
             props.get("n_ctx"),
             props.get("default_generation_settings", {}).get("n_ctx")
@@ -349,9 +352,9 @@ class ExternalServerBackend:
             else None,
         )
         for value in candidates:
-            if isinstance(value, int) and value > 0:
+            if type(value) is int and value > 0:
                 return value
-        return 16_384
+        return None
 
     def probe_model(self, config: dict[str, Any]) -> dict[str, Any]:
         endpoint = normalize_server_url(str(config.get("url") or ""))
@@ -419,8 +422,8 @@ class ExternalServerBackend:
             "recommended_context": "external",
             "endpoint": endpoint,
             "remote_model": remote_model,
-            "server_context_tokens": context_tokens,
-            "context_verified": bool(props),
+            "server_context_tokens": context_tokens or 16_384,
+            "context_verified": context_tokens is not None,
             "externally_managed": True,
             "source_label": f"External llama.cpp · {endpoint}",
             "lifecycle_supported": router,
@@ -473,6 +476,7 @@ class ExternalServerBackend:
         return {
             "requested_context_profile": "auto",
             "context_profile": "external",
+            "context_limit_known": model_info.get("context_verified", True),
             "context_tokens": context_tokens,
             "requested_kv_cache": "auto",
             "kv_cache": "server",

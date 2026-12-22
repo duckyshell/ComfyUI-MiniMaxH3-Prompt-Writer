@@ -11,6 +11,21 @@ class ModelError(Exception):
         self.details = details
 
 
+def server_context_error(error: Any, code: str) -> ModelError | None:
+    """Use llama.cpp's actual slot size and rendered input, including visual tokens."""
+    if not isinstance(error, dict) or error.get("type") != "exceed_context_size_error":
+        return None
+    used, limit = error.get("n_prompt_tokens"), error.get("n_ctx")
+    if type(used) is not int or type(limit) is not int or min(used, limit) <= 0:
+        return None
+    return ModelError(
+        code,
+        f"The server counted {used:,} input tokens for a {limit:,}-token context. "
+        "Increase the server context to fit the input plus the reply, or shorten the request.",
+        {"input_tokens": used, "context_tokens": limit},
+    )
+
+
 def final_text(response: str) -> str:
     marker = "<channel|>"
     if "<|channel>thought" in response and marker not in response:

@@ -1,9 +1,9 @@
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from backend.models.contract import ModelError
-from backend.h3_pipeline import _audit
+from backend.h3_pipeline import _audit, run_h3_pipeline
 from backend.models.gguf_backend import GGUFBackend, _abort_when_cancelled, _cancel_to_eos
 
 
@@ -135,6 +135,69 @@ def model_info():
 
 
 class GenerationCharacterizationTests(unittest.TestCase):
+    def test_multimodal_repair_checks_reported_input_and_preserves_draft(self):
+        item = {
+            "input": {"mode": "Reference", "duration_seconds": 10,
+                      "media_manifest": reference_manifest("<Picture 1>")},
+            "messages": [{"role": "user", "content": "Use the reference."}],
+            "media_inputs": [{"type": "image", "reference": "<Picture 1>", "requires_capability": "images",
+                              "snapshot_asset": {"id": "test"}, "snapshot_uri": "data:image/png;base64,AA=="}],
+        }
+        draft = "Missing the required image tag."
+        for used, error, calls in [(14946, None, 1), (4000, "API_CONTEXT_EXCEEDED", 2),
+                                   (4000, "GENERATION_CANCELLED", 2)]:
+            with self.subTest(used=used, error=error):
+                complete = Mock(side_effect=[response(draft, prompt_tokens=used, completion_tokens=80),
+                                             ModelError(error, "failure")])
+                def run():
+                    return run_h3_pipeline(model_info(), item, "", runtime_plan(), complete=complete,
+                                           count_text_tokens=len, is_cancelled=lambda: False, thinking=False, seed=7)
+                if error == "GENERATION_CANCELLED":
+                    with self.assertRaises(ModelError) as raised:
+                        run()
+                    self.assertEqual(raised.exception.code, error)
+                else:
+                    result = run()
+                    self.assertEqual(result["prompt"], draft)
+                    self.assertTrue(result["prompt_audit"]["repair_required"])
+                    self.assertTrue(result["format_repair_failure"])
+                    self.assertEqual(result["format_repair_attempted"], calls == 2)
+                    self.assertFalse(result["format_repair_applied"])
+                self.assertEqual(complete.call_count, calls)
+
+        # A text-only usage count from Direct must not erase the cost of the picture.
+        item["messages"][0]["content"] = "x" * 13000
+        complete = Mock(return_value=response(draft, prompt_tokens=100, completion_tokens=80))
+        result = run_h3_pipeline(dict(model_info(), family="gguf"), item, "", runtime_plan(),
+                                 complete=complete, count_text_tokens=len,
+                                 is_cancelled=lambda: False, thinking=False, seed=7)
+        self.assertFalse(result["format_repair_attempted"])
+        self.assertEqual(result["prompt"], draft)
+        complete.assert_called_once()
+
+    def test_text_repair_counts_its_own_messages_and_preserves_a_truncated_draft(self):
+        item = {
+            "input": {"mode": "Reference", "duration_seconds": 10,
+                      "media_manifest": reference_manifest("<Picture 1>")},
+            "messages": [{"role": "user", "content": "Follow the reference."}],
+            "media_inputs": [],
+        }
+        draft = reference_prompt(300, include_soundscape=False)
+        for limit, calls in ((3500, 1), (16384, 2)):
+            with self.subTest(limit=limit):
+                complete = Mock(side_effect=[
+                    response(draft, prompt_tokens=limit - 200, completion_tokens=100),
+                    response("<|channel>thought...", prompt_tokens=500, completion_tokens=2048,
+                             finish_reason="length"),
+                ])
+                plan = dict(runtime_plan(), context_tokens=limit)
+                result = run_h3_pipeline(model_info(), item, "", plan, complete=complete,
+                                         count_text_tokens=len, is_cancelled=lambda: False, thinking=False, seed=7)
+                self.assertEqual(result["prompt"], draft)
+                self.assertEqual(result["format_repair_method"], "narrow text correction")
+                self.assertIn("context" if limit == 3500 else "output limit", result["format_repair_failure"])
+                self.assertEqual(complete.call_count, calls)
+
     def test_cancel_logits_processor_forces_eos_without_raising_from_native_callback(self):
         cancel_event = threading.Event()
 

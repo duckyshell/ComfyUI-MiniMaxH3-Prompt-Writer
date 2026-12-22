@@ -20,6 +20,17 @@ TAG = f"<continuity>{NOTE}</continuity>"
 
 
 class ContinuityTests(unittest.TestCase):
+    def test_text_planner_does_not_inherit_the_representative_chunks_images(self):
+        state = fixtures.draft()
+        item = assemble_plan(state, fixtures.body(state), [0, 1, 2], timeline(state))
+        plan = dict(context_tokens=65536, max_output_tokens=2048)
+        _, plain = _messages(item, {}, "", plan, len)
+        mixed = dict(plan, estimated_visual_tokens=6000, vision_budget_applied=True,
+                     visual_token_details=[{"tokens": 6000}])
+        _, shared = _messages(item, {}, "", mixed, len)
+        self.assertEqual(shared, plain)
+        self.assertEqual(shared["estimated_visual_tokens"], 0)
+
     def test_tight_context_only_omits_the_redundant_reminder(self):
         state = fixtures.draft()
         state["brief"] = "At 00:05.000 she turns. Repeat this action every ten seconds."

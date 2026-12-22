@@ -86,14 +86,8 @@ def _messages(
             ])
     visual_input_count = image_count + video_sheet_count
     text_tokens = count_text_tokens(system + "\n\n" + user_text)
-    fallback_visual_tokens, visual_token_details, vision_budget_applied = estimate_visual_tokens(
-        assembled,
-        model_info,
-    )
-    visual_tokens = int(runtime_plan.get("estimated_visual_tokens", fallback_visual_tokens))
-    if assembled.get("completion_policy") == "single_call":
-        # A stable batch plan must not undercount a later chunk's actual media.
-        visual_tokens = max(visual_tokens, fallback_visual_tokens)
+    # Sequence uses one runtime for different media sets, including a text-only planner.
+    visual_tokens, visual_token_details, vision_budget_applied = estimate_visual_tokens(assembled, model_info)
     estimated_input_tokens = (
         text_tokens
         + visual_tokens
@@ -104,7 +98,9 @@ def _messages(
         int(output_limit) if isinstance(output_limit, int) and output_limit > 0 else 0
     ) + CONTEXT_SAFETY_TOKENS
     context_tokens = runtime_plan["context_tokens"]
-    excess = estimated_input_tokens + reserved_output_tokens - context_tokens
+    # Providers with an unknown window supply a fallback size for display and planning.
+    excess = (estimated_input_tokens + reserved_output_tokens - context_tokens
+              if runtime_plan.get("context_limit_known", True) else 0)
     if excess > 0 and assembled.get("optional_reminder"):
         start, end = assembled["optional_reminder"]
         shorter = user_text[:start] + user_text[end:]
@@ -153,9 +149,9 @@ def _messages(
         "visual_input_count": visual_input_count,
         "video_frame_count": video_frame_count,
         "video_sheet_count": video_sheet_count,
-        "vision_budget_applied": runtime_plan.get("vision_budget_applied", vision_budget_applied),
+        "vision_budget_applied": vision_budget_applied,
         "estimated_visual_tokens": visual_tokens,
-        "visual_token_details": runtime_plan.get("visual_token_details", visual_token_details),
+        "visual_token_details": visual_token_details,
         "estimated_input_tokens": estimated_input_tokens,
         "reserved_output_tokens": reserved_output_tokens,
         "debug_input_sequence": [
@@ -358,7 +354,7 @@ def run_h3_pipeline(
                 "media_processing_seconds": round(media_processing_seconds, 3), **media_metrics,
                 "thinking_fallback": False, "format_repair_attempted": False,
                 "primary_finish_reason": primary_finish_reason, "seed": seed}
-    initial_audit, reference_policy_value, intent_text, duration_seconds, camera_structure_allowed = _audit(
+    initial_audit, reference_policy_value, _, duration_seconds, _ = _audit(
         prompt,
         assembled,
     )
@@ -372,16 +368,17 @@ def run_h3_pipeline(
     format_repair_reason = None
     format_repair_failure = None
     format_repair_method = None
+    repair_response = None
     repair_needed = assembled["input"]["mode"] == "Reference" and initial_audit.get("repair_required") is True
     if repair_needed:
-        format_repair_attempted = True
         failed_checks = audit_failures(initial_audit)
         format_repair_reason = ", ".join(failed_checks) or "official format audit"
         missing_active_references = bool(initial_audit.get("missing_reference_tags"))
         has_prepared_visual_media = any(
             item.get("type") in {"image", "video"} for item in assembled.get("media_inputs", [])
         )
-        if missing_active_references and has_prepared_visual_media:
+        replay_media = missing_active_references and has_prepared_visual_media
+        if replay_media:
             format_repair_method = "multimodal reference correction"
             repair_messages = multimodal_repair_messages(
                 messages,
@@ -408,47 +405,65 @@ def run_h3_pipeline(
             if runtime_plan.get("generation_budget_manual")
             else standard_output_tokens
         )
-        repair_response = complete(
-            messages=repair_messages,
-            temperature=0.3,
-            top_p=0.9,
-            top_k=40,
-            max_tokens=repair_output_tokens,
-            seed=seed,
-            thinking=False,
-            purpose="repair",
-        )
+        # Only the multimodal repair replays the original messages. Prefer
+        # measured usage there; never tokenize the base64 image payload.
+        if replay_media:
+            original_tokens = int(usage.get("prompt_tokens") or media_metrics["estimated_input_tokens"])
+            # Direct GGUF may report only text tokens for multimodal prompts.
+            if model_info.get("family") == "gguf":
+                original_tokens = max(original_tokens, media_metrics["estimated_input_tokens"])
+            repair_input = original_tokens + count_text_tokens("\n\n".join(
+                message["content"] for message in repair_messages[len(messages):]
+            ))
+        else:
+            repair_input = CHAT_TEMPLATE_OVERHEAD_TOKENS + count_text_tokens("\n\n".join(
+                message["content"] for message in repair_messages
+            ))
+        known_limit = runtime_plan.get("context_limit_known", True)
+        if known_limit and repair_input + repair_output_tokens + CONTEXT_SAFETY_TOKENS > runtime_plan["context_tokens"]:
+            format_repair_failure = "the correction would exceed the available context"
+        else:
+            format_repair_attempted = True
+            try:
+                repair_response = complete(
+                    messages=repair_messages,
+                    temperature=0.3,
+                    top_p=0.9,
+                    top_k=40,
+                    max_tokens=repair_output_tokens,
+                    seed=seed,
+                    thinking=False,
+                    purpose="repair",
+                )
+            except ModelError as error:
+                if error.code == "GENERATION_CANCELLED" or is_cancelled():
+                    raise ModelError("GENERATION_CANCELLED", "Prompt correction was cancelled.") from error
+                format_repair_failure = f"the correction failed ({error.code})"
+            except ValueError as error:
+                # llama-cpp-python can reject a rendered chat template after preflight.
+                if "context" not in str(error).lower():
+                    raise
+                format_repair_failure = "the correction exceeded the model context"
+        if is_cancelled():
+            raise ModelError("GENERATION_CANCELLED", "Prompt correction was cancelled.")
+
+    if repair_response is not None:
         repair_usage = repair_response.get("usage", {})
         format_repair_tokens = int(repair_usage.get("completion_tokens", 0))
         repair_finish_reason = repair_response["choices"][0].get("finish_reason")
-        repaired, _repair_reasoning = final_message_text(
-            repair_response["choices"][0]["message"],
-            thinking=False,
-            qwen_reasoning_contract=qwen_reasoning_contract,
-        )
-        repaired_audit = audit_prompt(
-            repaired,
-            assembled["input"]["mode"],
-            duration_seconds,
-            camera_structure_allowed,
-        )
+        try:
+            repaired, _ = final_message_text(
+                repair_response["choices"][0]["message"],
+                thinking=False,
+                qwen_reasoning_contract=qwen_reasoning_contract,
+            )
+        except ModelError as error:
+            if error.code != "THINKING_TRUNCATED":
+                raise
+            repaired = ""
+            repair_finish_reason = "length"
+        repaired_audit = _audit(repaired, assembled)[0]
         repaired_tags = reference_tags(repaired)
-        repaired_audit["missing_reference_tags"] = sorted(expected_reference_tags - repaired_tags)
-        repaired_audit["unexpected_reference_tags"] = sorted(repaired_tags - allowed_reference_tags)
-        repaired_audit["required_reference_tags"] = sorted(reference_policy_value.required)
-        repaired_audit["mutable_reference_tags"] = sorted(reference_policy_value.mutable)
-        repaired_audit["allowed_reference_tags"] = sorted(reference_policy_value.allowed)
-        repaired_audit["unexpected_audio_task"] = unexpected_audio_task(
-            repaired_audit.get("task_label"), repaired_tags
-        )
-        repaired_audit["explicit_constraint_violations"] = explicit_constraint_violations(intent_text, repaired)
-        repaired_audit["repair_required"] = bool(
-            repaired_audit.get("repair_required")
-            or repaired_audit["missing_reference_tags"]
-            or repaired_audit["unexpected_reference_tags"]
-            or repaired_audit["unexpected_audio_task"]
-            or repaired_audit["explicit_constraint_violations"]
-        )
         repair_tags_match = repaired_tags == repair_reference_tags
         dialogue_preserved = dialogue_lines(repaired) == dialogue_lines(prompt)
         if (
@@ -461,10 +476,10 @@ def run_h3_pipeline(
             prompt = repaired
             format_repair_applied = True
             initial_audit = repaired_audit
-        elif not repaired:
-            format_repair_failure = "empty repair"
         elif repair_finish_reason == "length":
             format_repair_failure = "repair reached its output limit"
+        elif not repaired:
+            format_repair_failure = "empty repair"
         elif repaired_audit.get("repair_required") is True:
             remaining = audit_failures(repaired_audit)
             format_repair_failure = "repaired draft still failed: " + ", ".join(remaining)

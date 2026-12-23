@@ -80,6 +80,39 @@ class _MultipartRequest(_Request):
 class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
     session_id = "11111111-2222-4333-8444-555555555555"
 
+    async def test_direct_auto_only_downsizes_a_complete_measured_fit(self):
+        backend = MagicMock()
+        backend.status.return_value = {"loaded":False}
+        model = {"id":"m", "family":"gguf", "estimated_free_vram_mb":{"low":5000,"standard":9000}}
+        plan = dict(requested_context_profile="auto", context_profile="standard", context_tokens=16384,
+                    kv_cache="q8", estimated_input_tokens=5632, reserved_output_tokens=2560,
+                    available_context_profiles=["low","standard"])
+        with patch.object(routes,"gpu_memory_snapshot",return_value={"free_mb":6000}):
+            reduced = plan.copy()
+            await routes._memory_preflight(backend, model, reduced)
+            self.assertEqual(reduced, {**plan, "context_profile":"low", "context_tokens":8192})
+            for override in (dict(estimated_input_tokens=5633), dict(thinking=True),
+                             dict(initial_context_tokens=8192), dict(requested_context_profile="standard")):
+                with self.subTest(**override), self.assertRaises(routes.ModelError):
+                    await routes._memory_preflight(backend, model, {**plan, **override})
+        backend.generate.assert_not_called()
+
+    async def test_direct_vision_switch_rechecks_vram_even_at_the_same_context(self):
+        backend = type(routes.GGUF_BACKEND)()
+        model = {"id":"m", "projector":"vision", "estimated_free_vram_mb":{"standard":9000}}
+        plan = {"context_profile":"standard", "context_tokens":16384, "kv_cache":"q8", "text_only":False}
+        backend.model_id, backend.model = "m", object()
+        with patch.object(backend, "unload") as unload, patch.object(routes, "gpu_memory_snapshot", return_value={"free_mb":100}):
+            backend.runtime_signature = ("m", 16384, "q8", "multimodal", "vision")
+            await routes._memory_preflight(backend, model, plan)
+            unload.assert_not_called()
+            for previous in [("text", None), ("multimodal", "other")]:
+                backend.runtime_signature = ("m", 16384, "q8", *previous)
+                with self.assertRaises(routes.ModelError) as raised:
+                    await routes._memory_preflight(backend, model, plan)
+                self.assertEqual(raised.exception.code, "INSUFFICIENT_FREE_VRAM")
+            self.assertEqual(unload.call_count, 2)
+
     async def test_private_generation_protects_owner_but_other_work_can_continue(self):
         sid = "a0000000-2222-4333-8444-555555555555"
         with patch.object(routes, "FROZEN_SESSIONS", {sid}), patch.dict(routes.STATE):

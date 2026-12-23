@@ -1,5 +1,5 @@
 import { promptHighlightMarkup, createPromptMirrorHighlighter } from "./prompt_highlights.js";
-import { loadSequence, saveSequence, addChunk, deleteChunk, timeline, effectiveMedia, aggregate, duration, MAX_CHUNK_DURATION, sequenceInstructionDefault, setSequenceFormat, revisePrompt, assignReference, removeReference, reconcileMedia } from "./sequence_state.js";
+import { loadSequence, saveSequence, addChunk, deleteChunk, timeline, effectiveMedia, aggregate, duration, MAX_CHUNK_DURATION, sequenceInstructionDefault, setSequenceFormat, revisePrompt, assignReference, removeReference, reconcileMedia, syncChunkLabels, missingReference } from "./sequence_state.js";
 import { createSequenceController } from "./sequence_controller.js";
 import { mediaVisualDescriptor } from "./media_visual.js";
 import { fitTextarea, formatChoiceMarkup, generationButtonMarkup, aspectRatioMarkup, bindAspectRatio, splitMenuMarkup, setSplitMenuOpen, copyButtonMarkup } from "./writer_controls.js";
@@ -49,7 +49,17 @@ export function createSequenceWorkspace(host) {
   right.querySelector("[data-seq-copy-template]").value=state.copyFormat.template;
   right.querySelector("[data-seq-copy-separator]").value=displaySeparator(state.copyFormat.separator);
   const persist = () => { try { if (host.ownsWorkspace) host.onPersist?.(); else saveSequence(host.storage,state); } catch(e) { host.error(e); } };
-  const changed = () => { persist(); render(); };
+  let labels;
+  function syncMedia() {
+    const assets = host.assets();
+    const removed = reconcileMedia(state, assets);
+    labels = syncChunkLabels(state, assets, labels, (id, remap) => {
+      const field = chunks.get(id)?.querySelector("[data-seq-refine-instruction]");
+      if (field) field.value = remap(field.value);
+    });
+    return removed;
+  }
+  const changed = () => { syncMedia(); persist(); render(); };
   const controller = createSequenceController({state, snapshot:host.snapshot, prepare:host.prepare, run:host.run, cancel:host.cancel,
     changed, progressChanged:render, error:host.error, settled:host.settled, busyChanged(busy) { if(busy) selection=null; host.busy(busy); left.inert=busy; render(); } });
   function fit(editor) {
@@ -77,7 +87,7 @@ export function createSequenceWorkspace(host) {
     syncSelection();
     right.querySelector("[data-seq-copy-format]").hidden=!reader;
     right.querySelector("[data-seq-copy-format]").inert=controller.busy;
-    const custom=state.copyFormat.format==="custom", preview=reader && custom && !state.chunks.some(c=>c.attention);
+    const custom=state.copyFormat.format==="custom", preview=reader && custom && !state.chunks.some(c=>c.attention || missingReference(c.prompt) || missingReference(c.instruction));
     right.querySelector("[data-seq-copy-custom]").hidden=!custom;
     right.querySelector("[data-seq-copy-default]").hidden=custom;
     right.querySelector("[data-seq-copy-preview]").hidden=!preview;
@@ -111,7 +121,7 @@ export function createSequenceWorkspace(host) {
     if(value===enabled || (!enabled && host.isBusy())) return;
     if(!value) controller.leave();
     enabled=value; reader=false; selection=null; activeTarget=null;
-    if(enabled && reconcileMedia(state,host.assets())) persist();
+    if(enabled && syncMedia()) persist();
     render(); host.refresh();
   }
   function slot(key, assetId = "", tag = "", chunkId = "", editable = true) {
@@ -125,7 +135,7 @@ export function createSequenceWorkspace(host) {
   function setMarkup(el, markup) { if(el._sequenceMarkup!==markup) { el.innerHTML=markup; el._sequenceMarkup=markup; } }
   function chunkElement(c) {
     const section=document.createElement("section"); section.className="h3ps-sequence-chunk"; section.dataset.chunk=c.id;
-    section.innerHTML=`<header><strong data-seq-heading></strong><small class="h3ps-sequence-progress" data-seq-status role="status"></small><details class="h3ps-sequence-attention" data-seq-attention hidden><summary aria-label="Prompt needs attention" aria-describedby="h3ps-seq-help-${escape(c.id)}" title="Model output needs review"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5m0 3v1"/></svg></summary><div><strong>The model could not finish formatting this prompt</strong><p data-seq-help id="h3ps-seq-help-${escape(c.id)}"></p></div></details><div class="h3ps-sequence-duration" data-seq-chrome>${iconButton("decrease","Shorten chunk by one second","minus")}<span data-seq-duration></span>${iconButton("increase","Lengthen chunk by one second","plus")}</div>${iconButton("delete","Delete chunk","close",'data-seq-chrome')}</header>
+    section.innerHTML=`<header><strong data-seq-heading></strong><small class="h3ps-sequence-progress" data-seq-status role="status"></small><details class="h3ps-sequence-attention" data-seq-attention hidden><summary aria-label="Prompt needs attention" aria-describedby="h3ps-seq-help-${escape(c.id)}" title="Chunk needs review"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5m0 3v1"/></svg></summary><div><strong data-seq-issue></strong><p data-seq-help id="h3ps-seq-help-${escape(c.id)}"></p></div></details><div class="h3ps-sequence-duration" data-seq-chrome>${iconButton("decrease","Shorten chunk by one second","minus")}<span data-seq-duration></span>${iconButton("increase","Lengthen chunk by one second","plus")}</div>${iconButton("delete","Delete chunk","close",'data-seq-chrome')}</header>
       <input spellcheck="false" class="h3ps-sequence-instruction" data-seq-instruction data-seq-chrome placeholder="Optional direction for this chunk…" title="Used whenever AI writes or refines this chunk.">
       <div class="h3ps-sequence-conditioning" data-seq-chrome aria-label="Chunk conditioning"></div>
       <div class="h3ps-sequence-editor" data-seq-chrome><div class="h3ps-editor-highlight h3ps-sequence-highlights" data-seq-highlights aria-hidden="true"></div><textarea spellcheck="false" class="h3ps-sequence-prompt" data-seq-prompt data-seq-chrome placeholder="The generated H3 prompt will appear here"></textarea></div><pre class="h3ps-sequence-reader-text h3ps-editor-highlight" data-seq-reader-text hidden></pre>
@@ -147,11 +157,13 @@ export function createSequenceWorkspace(host) {
       const status=controller.progress.get(c.id);
       el.querySelector("[data-seq-status]").textContent=({queued:"Queued",generating:"Generating…",checking:"Checking…",repairing:"Repairing…",failed:"Failed",not_started:"Not started",cancelled:"Cancelled",stopped:"Stopped"})[status] || "";
       const attention=el.querySelector("[data-seq-attention]");
-      attention.hidden=!c.attention;
-      if(!c.attention) attention.open=false;
-      el.querySelector("[data-seq-help]").textContent=c.attention || "";
+      const missing=missingReference(c.prompt) || missingReference(c.instruction);
+      attention.hidden=!c.attention && !missing;
+      if(attention.hidden) attention.open=false;
+      el.querySelector("[data-seq-issue]").textContent=missing ? "Missing media reference" : "The model could not finish formatting this prompt";
+      el.querySelector("[data-seq-help]").textContent=missing ? "Replace or remove the missing tag in this chunk." : c.attention || "";
       el.querySelector("[data-seq-duration]").textContent=`${c.duration}s`;
-      for(const [selector,value] of [["[data-seq-instruction]",c.instruction],["[data-seq-prompt]",controller.busy && status ? "" : c.prompt]]) { const input=el.querySelector(selector); if(input.value!==value) input.value=value; input.setAttribute("aria-label",`Chunk ${c.index} ${selector.includes("prompt")?"prompt":"direction"}`); }
+      for(const [selector,value] of [["[data-seq-instruction]",c.instruction],["[data-seq-prompt]",c.prompt]]) { const input=el.querySelector(selector); if(input.value!==value) input.value=value; input.setAttribute("aria-label",`Chunk ${c.index} ${selector.includes("prompt")?"prompt":"direction"}`); }
       // Reader is a projection of the canonical prompt, never a separately edited draft.
       highlights.paint(el.querySelector("[data-seq-highlights]"),promptHighlightMarkup(el.querySelector("[data-seq-prompt]").value,state.outputFormat) + "\n");
       setMarkup(el.querySelector("[data-seq-reader-text]"),promptHighlightMarkup(c.prompt,state.outputFormat));
@@ -187,7 +199,7 @@ export function createSequenceWorkspace(host) {
     try {
       if(name==="single" || name==="sequence") { setSplitMenuOpen(selector,false); setEnabled(name==="sequence"); }
       else if(name==="copy" || name==="copy-all") {
-        const index=state.chunks.findIndex(c=>c.attention);
+        const index=state.chunks.findIndex(c=>c.attention || missingReference(c.prompt));
         if(name==="copy-all" && index>=0) { host.error(Object.assign(new Error(`Chunk ${index+1} needs attention. Edit, Refine or Regenerate it before Copy All.`),{severity:"warning",chunkId:state.chunks[index].id})); return; }
         await host.copy(name==="copy"?c.prompt:aggregate(state));
       }
@@ -233,7 +245,7 @@ export function createSequenceWorkspace(host) {
     }
     const c=state.chunks.find(c=>c.id===event.target.closest("[data-chunk]")?.dataset.chunk); if(!c) return;
     if(event.target.matches("[data-seq-prompt]")) { c.prompt=event.target.value; delete c.attention; controller.progress.delete(c.id); fit(event.target); persist(); render(); }
-    if(event.target.matches("[data-seq-instruction]")) { c.instruction=event.target.value; persist(); }
+    if(event.target.matches("[data-seq-instruction]")) { c.instruction=event.target.value; persist(); render(); }
   });
   left.addEventListener("input",event=>{
     if(controller.busy) return;
@@ -310,16 +322,22 @@ export function createSequenceWorkspace(host) {
   return { get active(){return enabled;}, get reader(){return reader;}, state, controller, setActive:setEnabled,
     loadDraft(value, activate = true){
       if(controller.busy) return;
+      labels=null;
+      promptCarets.clear();
+      for(const el of chunks.values()) el.querySelector("[data-seq-refine-instruction]").value="";
       Object.assign(state,value); aspectControl.update(state.aspectRatio); refineDrafts.clear(); selection=null; activeTarget=null;
       left.querySelector("[data-seq-brief]").value=state.brief;
       left.querySelector("[data-seq-instructions]").value=state.instructions;
       left.querySelector("[data-seq-default]").value=state.defaultDuration;
       right.querySelector("[data-seq-copy-template]").value=state.copyFormat.template;
       right.querySelector("[data-seq-copy-separator]").value=displaySeparator(state.copyFormat.separator);
-      setReader(false); persist(); setEnabled(activate); render();
+      syncMedia(); setReader(false); persist(); setEnabled(activate); render();
     },
     mediaMode:mode=>enabled?"Reference":mode,
-    refresh(){ if(enabled && !controller.busy && reconcileMedia(state,host.assets())) persist(); render(); },
+    refresh(){
+      if(!controller.busy && (enabled || host.editingVideo?.()) && syncMedia()) persist();
+      render();
+    },
     onHide(){setReader(false);highlights.clear();},
     insert(assetId){
       if(!enabled) return false;

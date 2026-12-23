@@ -5,8 +5,14 @@ import { currentWork } from "./writer_book.js";
 const PROFILE = "h3ps.book.profile.v2";
 
 export function createBookStorage({ storage, uid, request, onError, onSaved, session }) {
-  let viewScope, sectionKey, section, profile, journal, revision, epoch, pending, inflight, timer, last = "", busy = 0, failed;
-  let fromServer, conflictKey, conflict;
+  let viewScope, sectionKey, section, profile, journal, revision, epoch, pending, inflight, timer, last, busy = 0, failed;
+  let fromServer, conflictKey, conflict, savedHistory;
+  const snapshot = book => {
+    if (!book) return {};
+    const { recent, saved, ...draft } = book;
+    return { draft:JSON.stringify(draft), history:JSON.stringify({recent, saved}) };
+  };
+  const unpack = item => ({ ...JSON.parse(item.draft), ...JSON.parse(item.history) });
   const call = (action, data = {}) => request({ action, profile, ...data });
 
   function recovery() {
@@ -61,6 +67,10 @@ export function createBookStorage({ storage, uid, request, onError, onSaved, ses
     try { if (storage.getItem(sectionKey) === "saved") section = "saved"; } catch { /* optional */ }
     const local = recovery();
     let book = result.book;
+    // A compact draft can borrow history only from the exact base revision.
+    if (local?.draft && book && local.revision === revision) {
+      local.book = { ...local.draft, recent:book.recent, saved:book.saved };
+    }
     if (local?.book && local.token !== result.token &&
         (local.revision === revision || (local.parent && local.parent === result.token))) {
       book = local.book;
@@ -79,14 +89,15 @@ export function createBookStorage({ storage, uid, request, onError, onSaved, ses
       if (local?.token === own.token) storage.removeItem(journal);
     }
     fromServer = book && book === result.book;
-    last = JSON.stringify(result.book);
+    last = snapshot(result.book);
+    savedHistory = last.history;
     return book;
   }
 
   // Restoring an editor can normalize defaults and hide stale Undo or job
   // markers. That is not an edit. A recovered journal must still be committed.
   function opened(book) {
-    if (fromServer) last = JSON.stringify(book);
+    if (fromServer) last = snapshot(book);
     fromServer = false;
   }
 
@@ -96,13 +107,18 @@ export function createBookStorage({ storage, uid, request, onError, onSaved, ses
       conflict.savedLocally = keepWindow(conflictKey,textCopy(book));
       return false;
     }
-    const json = JSON.stringify(book);
-    if (last !== json) {
-      last = json;
-      pending = { book:JSON.parse(json), token:uid(), revision, parent:inflight?.token || null };
+    const next = snapshot(book);
+    if (last.draft !== next.draft || last.history !== next.history) {
+      last = next;
+      const meta = { token:uid(), revision, parent:inflight?.token || null };
+      pending = { ...next, ...meta };
       keepWindow(journal,{ token:pending.token, work:textCopy(book) });
       try {
-        storage.setItem(journal, JSON.stringify(pending));
+        // An in-flight write may become the parent on reload. Preserve a full
+        // snapshot in that case, and whenever history itself changed.
+        const entry = !inflight && next.history === savedHistory
+          ? { ...meta, draft:JSON.parse(next.draft) } : { ...meta, book };
+        storage.setItem(journal, JSON.stringify(entry));
       } catch {
         // The server can hold larger documents than localStorage.
         immediate = true;
@@ -123,9 +139,10 @@ export function createBookStorage({ storage, uid, request, onError, onSaved, ses
     const next = pending;
     pending = null;
     inflight = next;
-    next.promise = call("write",{ revision, book:next.book, token:next.token })
+    next.promise = call("write",{ revision, book:unpack(next), token:next.token })
       .then(result => {
         revision = result.revision;
+        savedHistory = next.history;
         if (readWindow(journal)?.token === next.token) clearWindow(journal);
         if (recovery()?.token === next.token) storage.removeItem(journal);
         failed = false;
@@ -135,13 +152,13 @@ export function createBookStorage({ storage, uid, request, onError, onSaved, ses
         if (error.code === "WORKSPACE_CONFLICT" && error.details?.reason === "revision") {
           conflict = error;
           const latest = pending || next;
-          conflict.savedLocally = keepWindow(conflictKey,textCopy(latest.book));
+          conflict.savedLocally = keepWindow(conflictKey,textCopy(unpack(latest)));
           if (conflict.savedLocally) {
             clearWindow(journal);
             if (recovery()?.token === latest.token) storage.removeItem(journal);
           }
           pending = null;
-        } else pending ||= { book:next.book, token:next.token, revision };
+        } else pending ||= { draft:next.draft, history:next.history, token:next.token, revision };
         failed = true;
         onError(error);
         return false;

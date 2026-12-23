@@ -96,6 +96,35 @@ test("opening another window is read-only, including normalized transient state"
   assert.deepEqual(requests,["read"]);
 });
 
+test("typing journals only the draft but a changed history or pending parent survives reload",async () => {
+  const local=store(), remote=book();
+  remote.recent=[{prompt:"x".repeat(100000)}];
+  let pending, done;
+  const connect=()=>createBookStorage({storage:local,session:store(),uid,onError:assert.fail,onSaved:()=>{},
+    request:async ({action,token,book})=>{
+      if (action==="read") return {scope:"test",revision:1,book:structuredClone(remote)};
+      pending={token,book};
+      return new Promise(resolve=>{done=resolve;});
+    }});
+  const first=connect(), b=await first.open();
+  currentWork(b).drafts.Reference.prompt="typing";
+  first.write(b);
+  assert.ok(local.getItem("h3ps.book.profile.v2.pending.test").length<100000);
+  assert.deepEqual(await connect().open(),b);
+  b.recent[0].prompt="updated history";
+  const request=first.write(b,true);
+  assert.deepEqual(await connect().open(),b);
+  currentWork(b).drafts.Reference.prompt="while saving";
+  first.write(b);
+  assert.equal(currentWork(pending.book).drafts.Reference.prompt,"typing");
+  assert.deepEqual(await connect().open(),b);
+  done({revision:2});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(pending.book,b);
+  done({revision:3});
+  assert.equal(await request,true);
+});
+
 test("a real conflict preserves this window's latest text, never overwriting another version",async () => {
   const local = store(), own = store(), remote = book();
   let writes = 0;

@@ -144,6 +144,21 @@ test("real DOM Add/Delete, shell sync and repeated workspace switches preserve D
   root.querySelector('.h3ps-sequence-conditioning [data-asset="a"]').dispatchEvent(drop);
   assert.deepEqual(effectiveMedia(workspace.state,workspace.state.chunks[0].id,assets).map(m=>m.assetId),["b"]);
   assert.deepEqual(workspace.state.references,["a"]);
+  const first=workspace.state.chunks[0];
+  first.undo=["<Picture 1>"]; first.redo=["redo <Picture 1>"];
+  input("[data-seq-prompt]","<Picture 1> stays");
+  input("[data-seq-instruction]","move <Picture 1>");
+  input("[data-seq-refine-instruction]","keep <Picture 1>");
+  click('[data-seq-global-media] [data-key="first"] [data-seq-action="select-media"]'); click('[data-asset-id="b"]');
+  assert.equal(first.prompt,"<Picture 2> stays");
+  assert.equal(first.instruction,"move <Picture 2>");
+  assert.equal(root.querySelector("[data-seq-refine-instruction]").value,"keep <Picture 2>");
+  assert.deepEqual(first.undo,["<Picture 2>"]); assert.deepEqual(first.redo,["redo <Picture 2>"]);
+  click('.h3ps-sequence-conditioning [data-seq-action="remove-media"]');
+  assert.equal(first.prompt,"<Missing Picture 2> stays");
+  await workspace.controller.start("refine",first.id,"go");
+  assert.equal(errors.pop().chunkId,first.id); assert.equal(payload,undefined);
+  input("[data-seq-instruction]","");
   const oldEditor=input('[data-seq-prompt]',"manual current text");workspace.refresh();
   assert.equal(root.querySelector("[data-seq-prompt]"),oldEditor);
   oldEditor.focus();oldEditor.selectionStart=4;workspace.refresh();assert.equal(document.activeElement,oldEditor);assert.equal(oldEditor.selectionStart,4);
@@ -221,7 +236,7 @@ test("completed work survives transport failure, missing output, cancellation an
         const send=c=>emit({type:"chunk",operation_id:payload.operation_id,chunk_id:c.id,prompt:"replacement"});
         send(state.chunks[0]);
         assert.equal(state.chunks[0].prompt,"replacement");
-        assert.equal(state.chunks[1].prompt,"");
+        assert.equal(state.chunks[1].prompt,"manual 1");
         if(failure==="transport") throw Error("connection lost");
         if(failure==="missing") return;
         if(failure==="cancel") controller.cancel();
@@ -230,9 +245,10 @@ test("completed work survives transport failure, missing output, cancellation an
       }});
     await controller.start("all");
     assert.equal(state.chunks[0].prompt,"replacement");
-    assert.equal(state.chunks[1].prompt,failure==="edit"?"late manual edit":"");
-    assert.deepEqual(state.chunks.map(c=>c.undo.at(-1)),before.chunks.map(c=>c.prompt));
-    assert.equal(changes,2);assert.equal(controller.busy,false);
+    assert.equal(state.chunks[1].prompt,failure==="edit"?"late manual edit":"manual 1");
+    assert.equal(state.chunks[0].undo.at(-1),before.chunks[0].prompt);
+    assert.deepEqual(state.chunks[1].undo,before.chunks[1].undo);
+    assert.equal(changes,1);assert.equal(controller.busy,false);
     assert.equal(errors.length,failure==="cancel"?0:1);
   }
 });
@@ -433,8 +449,8 @@ test("visible working results, warning recovery, Reader and Copy remain coherent
   addChunk(w.state);addChunk(w.state);w.state.chunks.forEach((c,i)=>c.prompt=`old ${i}`);w.refresh();
   const op=w.controller.start("all");await flush();
   assert.ok(root.querySelector('[data-seq-generate] .h3ps-spinner'));
-  assert.deepEqual([...root.querySelectorAll('[data-seq-prompt]')].map(e=>e.value),['','','']);
-  assert.deepEqual(w.state.chunks.map(c=>c.undo.at(-1)),['old 0','old 1','old 2']);
+  assert.deepEqual([...root.querySelectorAll('[data-seq-prompt]')].map(e=>e.value),['old 0','old 1','old 2']);
+  assert.ok(w.state.chunks.every(c=>!c.undo.length));
   const emit=(type,index,extra={})=>send({type,chunk_id:w.state.chunks[index].id,operation_id:payload.operation_id,...extra});
   emit('phase',0,{phase:'generating'});assert.equal(root.querySelector('[data-seq-status]').textContent,'Generating…');
   emit('chunk',0,{prompt:'new first'});
@@ -446,6 +462,8 @@ test("visible working results, warning recovery, Reader and Copy remain coherent
   assert.equal(root.querySelector('[data-seq-generate] .h3ps-spinner'),null);
   assert.equal(root.querySelector('[data-seq-generate]').textContent,'Generate sequence');
   assert.equal(root.querySelectorAll('[data-seq-status]')[2].textContent,'Not started');
+  assert.deepEqual(w.state.chunks.map(c=>c.undo),[["old 0"],["old 1"],[]]);
+  assert.equal(loadSequence(window.localStorage).chunks[2].prompt,"old 2");
   const second=root.querySelectorAll('[data-chunk]')[1];
   assert.equal(second.querySelector('[data-seq-attention]').hidden,false);
   assert.match(second.querySelector('[data-seq-help]').textContent,/model.*Suggested fix/);
@@ -474,7 +492,7 @@ test("Generate touches only empty or warned chunks and cancel keeps completed pr
   const {workspace:w,root,window,flush}=f;
   addChunk(w.state);addChunk(w.state);w.state.chunks[0].prompt='keep';w.state.chunks[1].prompt='needs work';w.state.chunks[1].attention='model warning';w.refresh();
   const op=w.controller.start();await flush();
-  assert.deepEqual([...root.querySelectorAll('[data-seq-prompt]')].map(e=>e.value),['keep','','']);
+  assert.deepEqual([...root.querySelectorAll('[data-seq-prompt]')].map(e=>e.value),['keep','needs work','']);
   send({type:'chunk',operation_id:payload.operation_id,chunk_id:w.state.chunks[1].id,prompt:'fixed'});
   w.controller.cancel();send({type:'chunk',operation_id:payload.operation_id,chunk_id:w.state.chunks[2].id,prompt:'late'});done.resolve();await op;
   assert.deepEqual(w.state.chunks.map(c=>c.prompt),['keep','fixed','']);

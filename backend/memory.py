@@ -32,6 +32,24 @@ def estimated_free_vram_mb(model_info: dict[str, Any], runtime_plan: dict[str, A
     return round(required)
 
 
+def fit_auto_context(model, plan, free_mb):
+    """Use a smaller measured tier only when the complete Auto request fits."""
+    if plan.get("requested_context_profile") != "auto" or "initial_context_tokens" in plan:
+        return False  # Never shrink an active Sequence to an earlier chunk's estimate.
+    required = plan["estimated_input_tokens"] + plan["reserved_output_tokens"]
+    if plan.get("thinking"):
+        required = max(required, CONTEXT_PROFILES["standard"])
+    for name in reversed(plan["available_context_profiles"]):
+        size = CONTEXT_PROFILES[name]
+        if required <= size < plan["context_tokens"]:
+            candidate = {**plan, "context_profile": name, "context_tokens": size}
+            estimate = estimated_free_vram_mb(model, candidate)
+            if estimate is not None and estimate <= free_mb:
+                plan.update(context_profile=name, context_tokens=size)
+                return True
+    return False
+
+
 def assess_free_vram(
     model_info: dict[str, Any],
     runtime_plan: dict[str, Any],

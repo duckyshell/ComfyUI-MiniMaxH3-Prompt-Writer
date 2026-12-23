@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Sequence keeps unfinished edits after cancellation or failure and updates chunk tags when references change.
+- Writer uses less RAM for video outputs and writes smaller recovery drafts when history is unchanged.
+- Direct GGUF rechecks VRAM on vision changes. Auto can use a smaller measured context when the full request fits.
+
 - In Auto, Ollama and Direct GGUF can expand the context for later Sequence chunks. Writer keeps your Reference draft if a format correction fails or won't fit.
 
 ## 0.5.1 (Comfy Registry only)

@@ -1,3 +1,4 @@
+import { referenceTextRemapper } from "./reference_labels.js";
 import { createSessionId } from "./compat.js";
 
 export const SEQUENCE_STORAGE_KEY = "h3ps-sequence-v1";
@@ -69,6 +70,29 @@ export function effectiveMedia(state, id, assets) {
     return { ...item, asset, tag };
   });
 }
+export const missingReference = text => /<Missing (Picture|Video|Audio) \d+>/.test(text);
+
+// Keep the previous labels even after an asset leaves the media panel. Each
+// chunk numbers its own media and one image may occupy two different roles.
+export function syncChunkLabels(state, assets, previous, updateRefine) {
+  const next = new Map();
+  for (const c of state.chunks) {
+    const labels = effectiveMedia(state, c.id, assets).map(m => ({
+      id: m.role + ":" + m.assetId, type: m.asset?.type || "image", reference: m.tag, mode: "Reference",
+    }));
+    next.set(c.id, labels);
+    const before = previous?.get(c.id);
+    if (!before?.length || before.every((v,i) => v.id === labels[i]?.id && v.type === labels[i]?.type)) continue;
+    const remap = referenceTextRemapper(before, labels);
+    c.prompt = remap(c.prompt);
+    c.instruction = remap(c.instruction);
+    c.undo = (c.undo || []).map(remap);
+    c.redo = (c.redo || []).map(remap);
+    updateRefine(c.id, remap);
+  }
+  return next;
+}
+
 // Export metadata belongs here, never in stored prompts or inference inputs.
 export function aggregate(state, { format = "prompts", template = "{prompt}", separator = "\n\n" } = state.copyFormat || {}) {
   return timeline(state).filter(c => c.prompt.trim()).map(c => {

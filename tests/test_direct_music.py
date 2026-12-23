@@ -337,6 +337,18 @@ class DirectMusicRuntimeTests(unittest.TestCase):
         self.assertEqual(model.kwargs["type_k"], _FakeGGMLType.GGML_TYPE_Q8_0.value)
         self.assertEqual(model.kwargs["type_v"], _FakeGGMLType.GGML_TYPE_Q8_0.value)
 
+    def test_generation_oom_releases_even_a_kept_model_without_retry(self):
+        backend = GGUFBackend()
+        with (patch.dict(sys.modules, self.fake_modules()), patch.object(backend, "_logits_processors", return_value=[]),
+              patch.object(backend, "_console"), patch.object(gguf_backend, "run_h3_pipeline", side_effect=MemoryError) as run,
+              self.assertRaises(ModelError) as raised):
+            backend.generate(model_info(), {"input":{"mode":"Music3"}, "media_inputs":[]}, "s",
+                             thinking=False, seed=1, unload_after=False, runtime_plan=runtime_plan())
+        self.assertEqual(raised.exception.code, "GENERATION_OOM")
+        run.assert_called_once()
+        self.assertTrue(_FakeModel.instances[-1].closed)
+        self.assertIsNone(backend.runtime_signature)
+
     def test_generate_selects_text_only_for_music_or_missing_projector(self):
         selections = []
 

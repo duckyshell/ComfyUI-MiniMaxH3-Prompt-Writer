@@ -141,7 +141,76 @@ def restore_tray(items):
         raise
 
 
-def media_outputs(assets):
+_MAX_VIDEO_FRAMES = 363
+
+
+def _frame_capacity(width, height):
+    # Snapshot before allocation. Include swap as VideoHelperSuite does.
+    try:
+        import psutil
+        available = psutil.virtual_memory().available + psutil.swap_memory().free
+    except (ImportError, OSError, NotImplementedError):
+        return _MAX_VIDEO_FRAMES
+    return min(_MAX_VIDEO_FRAMES, max(0, available // (width * height * 3 * 4)))
+
+
+def _video_tensor(path):
+    """Stream the 24 fps filter into one CPU batch, without stacking two more copies."""
+    import av
+    import numpy as np
+    import torch
+
+    with av.open(path) as container:
+        stream = container.streams.video[0]
+        graph = av.filter.Graph()
+        source = graph.add_buffer(template=stream)
+        fps = graph.add("fps", "fps=24")
+        sink = graph.add("buffersink")
+        source.link_to(fps)
+        fps.link_to(sink)
+        graph.configure()
+
+        def frames():
+            for frame in container.decode(video=0):
+                source.push(frame)
+                yield from drain()
+            source.push(None)
+            yield from drain()
+
+        def drain():
+            while True:
+                try:
+                    yield sink.pull()
+                except (av.error.BlockingIOError, av.error.EOFError):
+                    return
+
+        # Duration is only a sizing hint. VFR, offsets and a delayed final
+        # frame can change the true count, which always comes from the filter.
+        estimate = round(stream.duration * stream.time_base * 24) if stream.duration and stream.time_base else 0
+        count = 0
+        for frame in frames():
+            if count >= _MAX_VIDEO_FRAMES:
+                raise ValueError("Reference video is longer than 15 seconds.")
+            if not count:
+                shape = (frame.height, frame.width, 3)
+                capacity = _frame_capacity(frame.width, frame.height)
+            if count >= capacity:
+                raise MemoryError("Video frame batch exceeds available memory.")
+            if not count:
+                batch = np.empty((min(capacity, max(1, estimate or 48)), *shape), dtype=np.float32)
+            elif count == len(batch):
+                batch.resize((min(capacity, count + 48), *shape))
+            if (frame.height, frame.width) != shape[:2]:
+                raise ValueError("Reference video changes resolution. Convert it to a fixed size first.")
+            batch[count] = frame.to_ndarray(format="rgb24")
+            count += 1
+        if not count:
+            raise ValueError("Reference video contains no frames.")
+        batch.resize((count, *shape))
+        return torch.from_numpy(batch).div_(255)
+
+
+def media_outputs(assets, video_mask=0b111):
     groups = {"image": [], "video": [], "audio": []}
     for asset in assets:
         if asset.get("status") == "needs_edit":
@@ -155,35 +224,11 @@ def media_outputs(assets):
             with Image.open(path) as image:
                 value = torch.from_numpy(np.asarray(ImageOps.exif_transpose(image).convert("RGB")).copy()).float().div_(255).unsqueeze(0)
         elif kind == "video":
-            import av
-            import torch
-            frames = []
-            with av.open(path) as container:
-                graph = av.filter.Graph()
-                source = graph.add_buffer(template=container.streams.video[0])
-                fps = graph.add("fps", "fps=24")
-                sink = graph.add("buffersink")
-                source.link_to(fps)
-                fps.link_to(sink)
-                graph.configure()
-
-                def drain():
-                    while True:
-                        try:
-                            frame = sink.pull()
-                        except (av.error.BlockingIOError, av.error.EOFError):
-                            return
-                        frames.append(torch.from_numpy(frame.to_ndarray(format="rgb24")))
-                        if len(frames) > 363:
-                            raise ValueError("Reference video is longer than 15 seconds.")
-                for frame in container.decode(video=0):
-                    source.push(frame)
-                    drain()
-                source.push(None)
-                drain()
-            if not frames:
-                raise ValueError("Reference video contains no frames.")
-            value = torch.stack(frames).float().div_(255)
+            index = len(groups[kind])
+            try:
+                value = _video_tensor(path) if video_mask & (1 << index) else None
+            except MemoryError as error:
+                raise ValueError(f"Video {index + 1} needs more system RAM. Trim the clip or reduce its resolution.") from error
         else:
             from comfy_extras.nodes_audio import load
             waveform, sample_rate = load(path)

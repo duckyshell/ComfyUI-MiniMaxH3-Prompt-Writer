@@ -224,9 +224,8 @@ class H3WriterMediaTray:
             state = parse_state(media_state)
         except (TypeError, ValueError):
             return False  # load() reports invalid inputs through the normal error path.
-        if state.get("prompt_mode") == "auto" and state.get("regenerate_each_run") is True:
-            return uuid4().hex
-        return writer_receipts.fingerprint(media_state, fields) if state.get("prompt_mode") == "auto" else False
+        regenerate = state.get("prompt_mode") == "auto" and state.get("regenerate_each_run") is True
+        return writer_receipts.fingerprint(media_state, fields, regenerate=regenerate)
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -247,16 +246,18 @@ class H3WriterMediaTray:
                 # The per-execution seed is not part of the persisted origin.
                 # Late responses must still match the exact queued snapshot.
                 state = {**state, "seed": randbelow(2**31)}
-            with _model_lock:
-                gate = _workflow_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
-            async with gate:
-                prompt_text = await generate_from_snapshot(state, assets, brief, width, height, workflow=True)
+            prompt_text = writer_receipts.rewired_prompt(extra_pnginfo, unique_id)
+            if prompt_text is None:
+                with _model_lock:
+                    gate = _workflow_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+                async with gate:
+                    prompt_text = await generate_from_snapshot(state, assets, brief, width, height, workflow=True)
             ui = {"h3_origin": [media_state, brief, width, height]}
         elif state.get("prompt_mode") == "last":
             prompt_text = state["last_prompt"]
         if state.get("prompt_mode") != "auto" and any(f"<Missing {tag} " in prompt_text for tag in ("Picture", "Video", "Audio")):
             raise ValueError("Remove or replace missing references in Prompt before running.")
-        values = await asyncio.to_thread(media_outputs, assets)
+        values = await asyncio.to_thread(media_outputs, assets, writer_receipts.video_mask(extra_pnginfo, unique_id))
         if ui:
             ui["h3_prompt"] = [writer_receipts.publish(extra_pnginfo, unique_id, prompt_text)]
         frames = state.get("seconds", 5) * 24

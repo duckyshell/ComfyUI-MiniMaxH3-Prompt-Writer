@@ -151,7 +151,7 @@ class GGUFBackend:
         self.model = None
         self.chat_handler = None
         self.model_id: str | None = None
-        self.runtime_signature: tuple[str, int, str, str] | None = None
+        self.runtime_signature: tuple[str, int, str, str, str | None] | None = None
         self.cancel_event = threading.Event()
         self.force_unload_event = threading.Event()
         self.lock = threading.RLock()
@@ -300,11 +300,27 @@ class GGUFBackend:
                 requested_output_tokens=generation_budget,
                 count_text_tokens=exact_counter,
             )
+            plan["text_only"] = self._text_only(model_info, assembled)
             plan["requested_reasoning_effort"] = requested_effort
             plan["reasoning_effort"] = effective_effort
             return plan
         except ContextPlanError as error:
             raise ModelError(error.code, error.message, error.details) from error
+
+    @staticmethod
+    def _text_only(model_info, assembled):
+        return (model_info.get("capabilities", {}).get("images") is False
+                or (assembled.get("input", {}).get("mode") in {"Music3", "H3Image"}
+                    and not assembled.get("media_inputs")))
+
+    @staticmethod
+    def _signature(model_info, plan, text_only):
+        return (model_info["id"], plan["context_tokens"], plan["kv_cache"],
+                "text" if text_only else "multimodal", None if text_only else model_info.get("projector"))
+
+    def matches_runtime(self, model_info, plan):
+        return self.model is not None and self.runtime_signature == self._signature(
+            model_info, plan, plan["text_only"])
 
     def load(
         self,
@@ -313,8 +329,7 @@ class GGUFBackend:
         *,
         text_only: bool = False,
     ) -> None:
-        runtime_kind = "text" if text_only else "multimodal"
-        signature = (model_info["id"], runtime_plan["context_tokens"], runtime_plan["kv_cache"], runtime_kind, model_info.get("projector") if not text_only else None)
+        signature = self._signature(model_info, runtime_plan, text_only)
         if self.model is not None and self.runtime_signature == signature:
             return
         if not model_info.get("runtime_ready", True):
@@ -362,7 +377,7 @@ class GGUFBackend:
             self.runtime_signature = signature
         except MemoryError as error:
             self.unload()
-            raise ModelError("MODEL_LOAD_OOM", "The GGUF model did not fit in available memory.") from error
+            raise ModelError("MODEL_LOAD_OOM", "Not enough memory to load this GGUF. Free memory or choose a smaller model or context.") from error
         except Exception as error:
             self.unload()
             details: dict[str, Any] = {"exception": str(error)}
@@ -428,13 +443,8 @@ class GGUFBackend:
                     generation_budget=generation_budget,
                     reasoning_effort=reasoning_effort,
                 )
-                text_only = (
-                    (assembled.get("input", {}).get("mode") in {"Music3", "H3Image"} and not assembled.get("media_inputs"))
-                    or model_info.get("capabilities", {}).get("images") is False
-                )
-                runtime_kind = "text" if text_only else "multimodal"
-                signature = (model_info["id"], runtime_plan["context_tokens"], runtime_plan["kv_cache"], runtime_kind, model_info.get("projector") if not text_only else None)
-                cold_start = self.model is None or self.runtime_signature != signature
+                text_only = self._text_only(model_info, assembled)
+                cold_start = self.model is None or self.runtime_signature != self._signature(model_info, runtime_plan, text_only)
                 model_name = _short_value(model_info.get("name"), model_info["id"])
                 context = _context_label(runtime_plan["context_tokens"])
                 kv_label = str(runtime_plan["kv_cache"]).upper()
@@ -590,7 +600,8 @@ class GGUFBackend:
                 self._console_error(error, runtime_plan)
                 raise
             except MemoryError as error:
-                wrapped = ModelError("GENERATION_OOM", "GGUF generation ran out of memory.")
+                self.force_unload_event.set()
+                wrapped = ModelError("GENERATION_OOM", "GGUF generation ran out of memory. Free memory or use fewer references.")
                 self._console_error(wrapped, runtime_plan)
                 raise wrapped from error
             except Exception as error:

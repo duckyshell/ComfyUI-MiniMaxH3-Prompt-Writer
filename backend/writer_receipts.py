@@ -140,9 +140,9 @@ def prepare(job, classes):
         return job
     info = _PngInfo(metadata)
     info.paths, info.results, info.automatic, info.pending = {}, {}, set(), {}
-    # Keep the cache key independent of downstream edits. A Writer already run
-    # into Preview as Text must not call a paid model just because a saver is
-    # connected later. Only eligible savers can read a result.
+    info.videos, info.decoding, info.rewired = {}, {}, set()
+    # Only skip outputs when the graph and its cache fingerprint agree.
+    # Older hosts, API calls without metadata and linked inputs decode all.
     for writer, node in prompt.items():
         fields = node.get("inputs", {})
         if node.get("class_type") != _WRITER or any(_link(v) for v in fields.values()):
@@ -153,6 +153,9 @@ def prepare(job, classes):
             continue
         if not isinstance(state, dict):
             continue
+        items = state.get("items")
+        if isinstance(items, list) and any(isinstance(i, dict) and i.get("type") == "video" for i in items):
+            info.videos[writer] = 0
         mode = state.get("prompt_mode", "manual")
         if mode == "auto":
             info.automatic.add(writer)
@@ -162,6 +165,10 @@ def prepare(job, classes):
                 info.results[writer] = text
     for saver, node in prompt.items():
         kind, inputs = node.get("class_type"), node.get("inputs", {})
+        if info.videos:
+            for link in inputs.values():
+                if _link(link) and link[0] in info.videos and 12 <= link[1] <= 14:
+                    info.videos[link[0]] |= 1 << (link[1] - 12)
         if kind not in ("SaveImage", "VHS_VideoCombine") or not _link(inputs.get("images")):
             continue
         if kind == "VHS_VideoCombine" and ("meta_batch" in inputs or
@@ -170,7 +177,7 @@ def prepare(job, classes):
         path = _path(prompt, inputs["images"], classes)
         if path and (path[0] in info.automatic or path[0] in info.results):
             info.paths[saver] = path
-    if not info.paths and not info.automatic:
+    if not info.paths and not info.automatic and not info.videos:
         return job
     job_id = job.get("prompt_id")
     info.job = str(uuid4()) if job_id is None else job_id
@@ -180,7 +187,7 @@ def prepare(job, classes):
         _jobs[info.job] = info
     job["prompt_id"] = info.job
     extra["extra_pnginfo"] = info
-    for writer in info.automatic:
+    for writer in info.automatic | info.videos.keys():
         # A resubmitted API graph might include Comfy's old cached fingerprint.
         prompt[writer].pop("is_changed", None)
     return job
@@ -203,15 +210,23 @@ def register(server):
     server.add_on_prompt_handler(on_prompt)
 
 
-def fingerprint(media_state, fields):
+def fingerprint(media_state, fields, *, regenerate=False):
     """Called at dequeue (not browser submission), including cached queues."""
     ctx = get_executing_context and get_executing_context()
+    fallback = uuid4().hex if regenerate else False
     if not ctx:
-        return False
+        return fallback
     with _lock:
         info = _jobs.get(ctx.prompt_id)
-        if info is None or ctx.node_id not in info.automatic:
-            return False
+        if info is None:
+            return fallback
+        mask = info.videos.get(ctx.node_id)
+        if mask is not None:
+            info.decoding[ctx.node_id] = mask
+        if regenerate:
+            return fallback
+        if ctx.node_id not in info.automatic:
+            return f"video:{mask}" if mask is not None else False
         raw = json.dumps([ctx.node_id, media_state, *(fields.get(k) for k in
                           ("brief", "prompt_text", "width", "height"))], ensure_ascii=False)
         key = hashlib.sha256(raw.encode()).digest()
@@ -221,8 +236,21 @@ def fingerprint(media_state, fields):
         token = reply.token if reply is not None else uuid4().hex
         if reply is not None:
             info.results[ctx.node_id] = str(reply)
+            if mask is not None and mask != reply.mask:
+                info.rewired.add(ctx.node_id)
         info.pending[ctx.node_id] = (key, token)
-        return token
+        return f"{token}:{mask}" if mask is not None else token
+
+
+def video_mask(info, writer):
+    return info.decoding.get(writer, 0b111) if isinstance(info, _PngInfo) else 0b111
+
+
+def rewired_prompt(info, writer):
+    # A new video wire invalidates Comfy's tensor cache, but an identical
+    # generation request still owns the live prompt. Never replay a fresh run.
+    if isinstance(info, _PngInfo) and writer in info.rewired:
+        return info.results.get(writer)
 
 
 def publish(info, writer, text):
@@ -236,5 +264,6 @@ def publish(info, writer, text):
         key, token = info.pending[writer]
         reply = _Reply(text)
         reply.token = token
+        reply.mask = info.decoding.get(writer)
         _live[key] = reply
         return reply

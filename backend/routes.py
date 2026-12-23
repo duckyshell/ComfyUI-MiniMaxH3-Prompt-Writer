@@ -22,7 +22,7 @@ from .devlog import DEVELOPER_MODE, LOG_PATH, PeakVRAMMonitor, gpu_memory_snapsh
 from .guides import MODE_GUIDES, guide_catalog, guide_for_mode
 from .media import CACHE_ROOT, MAX_FILE_BYTES, MODE_LIMITS, STORE, MediaError, parse_session_id
 from .media_editor import browser_source, commit_edit, prepare_edit, video_frame
-from .memory import assess_free_vram
+from .memory import assess_free_vram, fit_auto_context
 from .models.gguf_backend import BACKEND as GGUF_BACKEND
 from .models.external_server_backend import BACKEND as EXTERNAL_SERVER_BACKEND
 from .models.ollama_backend import BACKEND as OLLAMA_BACKEND, normalize_ollama_url
@@ -270,10 +270,15 @@ async def _memory_preflight(backend: Any, model: dict[str, Any], runtime_plan: d
         status.get("loaded_kv_cache"),
     )
     already_loaded = status.get("loaded") and loaded_signature == desired_signature
+    if already_loaded and "text_only" in runtime_plan:
+        # Same weights and context can still require a new vision projector.
+        already_loaded = backend.matches_runtime(model, runtime_plan)
     if status.get("loaded") and not already_loaded:
         _result, cancellation = await _run_thread_worker(backend.unload)
         _propagate_worker_cancellation(cancellation)
     details = assess_free_vram(model, runtime_plan, gpu_memory_snapshot(), already_loaded=bool(already_loaded))
+    if details and model.get("family") == "gguf" and fit_auto_context(model, runtime_plan, details["free_mb"]):
+        return
     if details:
         raise ModelError(
             "INSUFFICIENT_FREE_VRAM",

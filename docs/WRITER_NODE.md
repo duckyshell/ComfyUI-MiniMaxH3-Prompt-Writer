@@ -83,6 +83,8 @@ Select **Add media** or drop files on the node. Drop one file directly on a card
 
 Connect the files in order. If you only connect `picture_2`, H3 calls it `<Picture 1>`. H3 skips empty outputs, but other nodes may reject `None`. Check the numbering yourself when using reroutes or combining files from several nodes.
 
+When ComfyUI provides the workflow and execution context, Writer builds frame batches only for connected video outputs. A connected 15-second 1080p video still needs about 8.3 GiB of RAM for its frames alone. Smaller reference videos use less memory.
+
 Video outputs carry frames only. To use the soundtrack, extract it in the Media Editor and connect the separate audio output. H3 counts audio paired with a video before separate audio tracks.
 
 ### Resolution and duration

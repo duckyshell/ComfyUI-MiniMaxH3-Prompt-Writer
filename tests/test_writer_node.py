@@ -31,6 +31,16 @@ class WriterMediaTests(unittest.TestCase):
             "_original_path":str(source / "original.png"), "_edited_path":str(source / "edited.png"),
             "edit":{"crop":{"x":0,"y":0,"width":0.5,"height":1}}, "width":100,"height":200}]
 
+    def test_disconnected_video_preserves_slot_order_and_reports_ram_errors(self):
+        clips = [{"type":"video", "_original_path":name} for name in ("a","b","c")]
+        with patch.object(media_tray,"_video_tensor",side_effect=lambda path:path) as decode:
+            self.assertEqual(media_tray.media_outputs(clips, 2)[9:12], (None,"b",None))
+            decode.assert_called_once_with("b")
+            self.assertEqual(media_tray.media_outputs(clips)[9:12], ("a","b","c"))
+            decode.side_effect = MemoryError()
+            with self.assertRaisesRegex(ValueError, "Video 3.*RAM"):
+                media_tray.media_outputs(clips, 4)
+
     def test_snapshots_survive_session_clear_and_restore_original_and_edit(self):
         items = media_tray.export_tray("session")
         self.store.clear("session")

@@ -1,5 +1,5 @@
 import { createSessionId } from "./compat.js";
-import { replacePrompt, sequenceInputs } from "./sequence_state.js";
+import { replacePrompt, sequenceInputs, missingReference } from "./sequence_state.js";
 
 // Only complete, owned responses replace the working text. Progress is ephemeral.
 export function createSequenceController({ state, snapshot, prepare, run, cancel, changed = () => {}, busyChanged = () => {}, progressChanged = () => {}, error = () => {}, settled = () => {} }) {
@@ -21,6 +21,13 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
       const op = { id: createSessionId(), session, cancelled: false, sent: false };
       let expected, pending, stoppedForAttention = false;
       try {
+        const broken = state.chunks.find(c => missingReference(c.instruction) ||
+          (missingReference(c.prompt) && (action === "refine" || !targets.includes(c))));
+        if (broken || missingReference(instruction)) {
+          const id = broken?.id || chunkId;
+          const index = state.chunks.findIndex(c => c.id === id);
+          throw Object.assign(new Error("Chunk " + (index + 1) + " has missing media tags. Remove or replace them first."), { chunkId: id });
+        }
         const payload = structuredClone({ ...snapshot(), sequence: sequenceInputs(state), action, chunk_id: chunkId, instruction, operation_id: op.id });
         expected = JSON.stringify(sequenceInputs(state));
         pending = new Set(targets.map(c => c.id));
@@ -30,9 +37,6 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
         busyChanged(true);
         if (!await prepare() || !current(op)) return;
         if (JSON.stringify(sequenceInputs(state)) !== expected) throw new Error("Sequence changed during preparation. Your edits were kept.");
-        for (const chunk of targets) if (chunk.prompt || chunk.attention) replacePrompt(chunk, "");
-        expected = JSON.stringify(sequenceInputs(state));
-        changed();
         op.sent = true;
         await run(payload, event => {
           if (active === op && event.operation_id === op.id && event.type === "started" && op.cancelled) sendCancel(op);
@@ -47,7 +51,8 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
             const chunk = state.chunks.find(c => c.id === event.chunk_id);
             if (!chunk || !pending.has(chunk.id) || typeof event.prompt !== "string" || !event.prompt.trim()) return;
             if (JSON.stringify(sequenceInputs(state)) !== expected) throw new Error("Sequence changed during generation. Your edits were kept.");
-            chunk.prompt = event.prompt;
+            if (chunk.prompt || chunk.attention) replacePrompt(chunk, event.prompt);
+            else chunk.prompt = event.prompt;
             if (event.attention) chunk.attention = event.attention;
             pending.delete(chunk.id);
             progress.delete(chunk.id);

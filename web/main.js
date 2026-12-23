@@ -4441,6 +4441,7 @@ function createStudio() {
   studio.sequence = createSequenceWorkspace({
     root, icon, storage: localStorage, assets: () => studio.assets,
     get ownsWorkspace() { return Boolean(studio.book); },
+    editingVideo: () => Boolean(studio.book) && !["H3Image","Music3"].includes(studio.mode),
     onPersist: () => studio.book?.changed(),
     isBusy: () => studio.requestBusy || Boolean(studio.book?.queue?.busy),
     snapshot: () => {

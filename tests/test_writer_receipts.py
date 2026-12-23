@@ -94,6 +94,28 @@ class WriterReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(node.IS_CHANGED(**{**fields, "brief": "New brief"}), token)
         self.assertNotIn("h3_writer_v1", self.serialize(other))
 
+    async def test_video_wiring_changes_tensor_cache_only(self):
+        node = writer.H3WriterMediaTray()
+        for mode, fresh, calls in (("manual", False, 0), ("auto", False, 1), ("last", False, 0), ("auto", True, 3)):
+            raw = json.dumps({"items": [{"type": "video"}], "prompt_mode": mode,
+                              "last_prompt": "saved", "regenerate_each_run":fresh})
+            results, keys = [], []
+            with patch.object(writer, "checked_media", return_value=[]), \
+                 patch.object(writer, "generate_from_snapshot", return_value="fresh") as model, \
+                 patch.object(writer, "media_outputs", return_value=()) as outputs:
+                for slot in (0, 12, 14):
+                    job = graph(mode)
+                    fields = job["prompt"]["1"]["inputs"]
+                    fields["media_state"] = raw
+                    job["prompt"]["view"] = {"class_type": "Preview", "inputs": {"value": ["1", slot]}}
+                    info = self.prepare(job)
+                    keys.append(node.IS_CHANGED(**fields))
+                    results.append(await node.load(**fields, unique_id="1", extra_pnginfo=info))
+                self.assertEqual(len(set(keys)), 3)
+                self.assertEqual([call.args[1] for call in outputs.call_args_list], [0, 1, 4])
+                self.assertEqual(model.await_count, calls)
+                self.assertEqual(len({r["result"][0] for r in results}), 1)
+
     def test_unrelated_branch_modified_text_and_ambiguous_routes_do_not_publish(self):
         for case in ("postprocessed", "latent", "ambiguous", "lazy", "list", "disabled", "meta_batch"):
             job = graph(case)

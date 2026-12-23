@@ -22,15 +22,9 @@ import "./media_tools.mjs";
 import "./workflow_media.mjs";
 import "./floating_media.mjs";
 
-const source = await readFile(new URL("../web/compat.js", import.meta.url), "utf8");
-const encoded = Buffer.from(source).toString("base64");
-const { availableReferenceTags, comfyVramIsAlreadyEmpty, createSessionId, fileCountFromDataTransfer, insertReferenceAtCaret, isChoiceMenuInteraction, isGuideMenuInteraction, isRuntimeMenuInteraction, moveOntoTarget, replacementTargetForFileDrop, replaceEventListener, vramReleaseReachedTarget } = await import(`data:text/javascript;base64,${encoded}`);
-const responseSource = await readFile(new URL("../web/api/response.js", import.meta.url), "utf8");
-const responseEncoded = Buffer.from(responseSource).toString("base64");
-const { readApiResponse } = await import(`data:text/javascript;base64,${responseEncoded}`);
-const vramHandoffSource = await readFile(new URL("../web/vram_handoff.js", import.meta.url), "utf8");
-const vramHandoffEncoded = Buffer.from(vramHandoffSource).toString("base64");
-const {
+import { availableReferenceTags, comfyVramIsAlreadyEmpty, createSessionId, fileCountFromDataTransfer, insertReferenceAtCaret, isChoiceMenuInteraction, isGuideMenuInteraction, isRuntimeMenuInteraction, moveOntoTarget, replacementTargetForFileDrop, replaceEventListener, vramReleaseReachedTarget } from "../web/compat.js";
+import { readApiResponse } from "../web/api/response.js";
+import {
   AUTO_VRAM_TOOLTIP,
   autoVramControlMarkup,
   createVramHandoffCoordinator,
@@ -39,10 +33,8 @@ const {
   releaseComfyVramWhenIdle,
   unloadWriterModels,
   writerResidencyTargets,
-} = await import(`data:text/javascript;base64,${vramHandoffEncoded}`);
-const stateSource = await readFile(new URL("../web/studio_state.js", import.meta.url), "utf8");
-const stateEncoded = Buffer.from(stateSource).toString("base64");
-const {
+} from "../web/vram_handoff.js";
+import {
   EXTERNAL_SERVER_STORAGE_KEY,
   API_PROVIDER_STORAGE_KEY,
   DEFAULT_OLLAMA_HOST,
@@ -84,11 +76,10 @@ const {
   isModeDraftDirty,
   isPersistedDraftMode,
   resetModeDraft,
-} = await import(`data:text/javascript;base64,${stateEncoded}`);
+} from "../web/studio_state.js";
 const settingsSource = await readFile(new URL("../web/settings.js", import.meta.url), "utf8");
-const settingsEncoded = Buffer.from(settingsSource).toString("base64");
 import { Window } from "happy-dom";
-const { settingsMarkup, promptEdits, syncSettingsNavigation, bindSettingsNavigation } = await import(`data:text/javascript;base64,${settingsEncoded}`);
+import { settingsMarkup, directMemoryHint, promptEdits, syncSettingsNavigation, bindSettingsNavigation } from "../web/settings.js";
 const mainSource = await readFile(new URL("../web/main.js", import.meta.url), "utf8");
 const composerSource = await readFile(new URL("../web/media_composer.js", import.meta.url), "utf8");
 const styleModules = [
@@ -175,43 +166,15 @@ test("frontend styles load as ordered modules with scoped dark and light themes"
   assert.doesNotMatch(styleSources.tokens, /--h3ps-bg:/);
 });
 
-test("API responses preserve structured server errors", async () => {
-  const response = {
-    ok: false,
-    status: 400,
-    text: async () => JSON.stringify({
-      error: { code: "INVALID_REQUEST", message: "Select a model.", details: { field: "model_id" } },
-    }),
-  };
-
-  await assert.rejects(readApiResponse(response), (error) => {
-    assert.equal(error.message, "Select a model.");
-    assert.equal(error.code, "INVALID_REQUEST");
-    assert.deepEqual(error.details, { field: "model_id" });
-    return true;
-  });
-});
-
-test("API responses replace non-JSON server errors with a readable fallback", async () => {
-  const response = {
-    ok: false,
-    status: 500,
-    text: async () => "<html><body>ComfyUI is restarting</body></html>",
-  };
-
-  await assert.rejects(
-    readApiResponse(response),
-    /H3 Prompt Writer request failed \(500\)\. The server returned a non-JSON response\./,
-  );
-});
-
-test("API responses reject invalid success bodies without exposing parser errors", async () => {
-  const response = { ok: true, status: 200, text: async () => "not JSON" };
-
-  await assert.rejects(
-    readApiResponse(response),
-    /H3 Prompt Writer returned an invalid response \(200\)\. ComfyUI may still be restarting\./,
-  );
+test("API responses preserve server details and explain invalid bodies", async () => {
+  const error = { code: "INVALID_REQUEST", message: "Select a model.", details: { field: "model_id" } };
+  await assert.rejects(readApiResponse(new Response(JSON.stringify({ error }), { status: 400 })), error);
+  for (const [status, message] of [
+    [500, "H3 Prompt Writer request failed (500). The server returned a non-JSON response."],
+    [200, "H3 Prompt Writer returned an invalid response (200). ComfyUI may still be restarting."],
+  ]) {
+    await assert.rejects(readApiResponse(new Response("<html>Restarting</html>", { status })), { message });
+  }
 });
 
 test("createSessionId falls back to a valid UUID v4", () => {
@@ -392,6 +355,7 @@ test("Queue invalidates Writer attempts synchronously and tracked requests remai
 test("Auto VRAM markup is absent outside ComfyUI and carries the approved tooltip", () => {
   assert.equal(autoVramControlMarkup(false), "");
   const markup = autoVramControlMarkup(true);
+  assert.match(markup, /data-vram-handoff-control/);
   assert.match(markup, />Auto VRAM<\/label>/);
   assert.match(markup, new RegExp(AUTO_VRAM_TOOLTIP.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 });
@@ -412,25 +376,31 @@ test("dropping on another media card moves in either direction without an edge h
   assert.deepEqual(moveOntoTarget(assets, "audio", "video").map((asset) => asset.id), ["picture", "audio", "video"]);
 });
 
-test("the first click outside a runtime control closes its menu", () => {
-  const runtimeTarget = { closest: (selector) => selector.includes("data-runtime-menu") ? {} : null };
-  const outsideTarget = { closest: () => null };
-  assert.equal(isRuntimeMenuInteraction(runtimeTarget), true);
-  assert.equal(isRuntimeMenuInteraction(outsideTarget), false);
+test("menus stay open for clicks on their controls and close on outside clicks", () => {
+  const { document } = new Window();
+  for (const [type, inside] of [
+    ["runtime", isRuntimeMenuInteraction], ["choice", isChoiceMenuInteraction], ["guide", isGuideMenuInteraction],
+  ]) {
+    const control = document.createElement("button");
+    const icon = control.appendChild(document.createElement("span"));
+    assert.equal(inside(icon), false, type);
+    for (const part of ["menu", "toggle"]) {
+      const attribute = "data-" + type + "-" + part;
+      control.setAttribute(attribute, "");
+      assert.equal(inside(icon), true, attribute);
+      control.removeAttribute(attribute);
+    }
+  }
 });
 
-test("the first click outside a choice control closes its menu", () => {
-  const choiceTarget = { closest: (selector) => selector.includes("data-choice-menu") ? {} : null };
-  const outsideTarget = { closest: () => null };
-  assert.equal(isChoiceMenuInteraction(choiceTarget), true);
-  assert.equal(isChoiceMenuInteraction(outsideTarget), false);
-});
-
-test("the first click outside the guides control closes its menu", () => {
-  const guideTarget = { closest: (selector) => selector.includes("data-guide-menu") ? {} : null };
-  const outsideTarget = { closest: () => null };
-  assert.equal(isGuideMenuInteraction(guideTarget), true);
-  assert.equal(isGuideMenuInteraction(outsideTarget), false);
+test("Direct GGUF shows a memory estimate only for known components", () => {
+  const memory_hint = { weights: 2**30, projector: 2**30, bytes_per_token: { q8: 65536, f16: 131072 } };
+  const selectedModel = { family: "gguf", recommended_context: "standard", memory_hint };
+  const state = { selectedModel: { family: "ollama" }, contextProfile: "auto", kvCache: "auto" };
+  assert.match(directMemoryHint(state, selectedModel), /3\.0 GiB at 16K/);
+  assert.match(directMemoryHint({ contextProfile: "large", kvCache: "f16" }, selectedModel), /6\.0 GiB at 32K/);
+  assert.equal(directMemoryHint(state, { family: "gguf" }), "");
+  assert.equal(directMemoryHint(state, { ...selectedModel, family: "api" }), "");
 });
 
 test("settings storage preserves the existing keys and schemas", () => {
@@ -1043,7 +1013,6 @@ test("External llama.cpp keeps reasoning under server control", () => {
   assert.match(mainSource, /Thinking is controlled by the external llama\.cpp server\./);
   assert.match(mainSource, /--reasoning on --reasoning-effort low/);
   assert.match(mainSource, /external \? null : `Thinking/);
-  assert.match(stateSource, /state\.selectedModel\?\.family === "external" \? false : state\.thinking/);
 });
 
 test("External llama.cpp offers capability-driven two-way Auto VRAM", () => {
@@ -1164,12 +1133,11 @@ test("Generate and Refine payloads are built from state rather than Settings DOM
   state.externalServerConfig = { url: "http://127.0.0.1:8080", model: "gemma.gguf" };
   selectModelState(state, { id: "external-model", family: "external", capabilities: { audio: false } });
 
-  assert.deepEqual(buildGeneratePayload(state, { creativeBrief: "A quiet shot.", seed: 3407 }), {
+  const common = {
     session_id: state.sessionId,
     mode: "Reference",
     duration_seconds: 8,
     aspect_ratio: "3:2",
-    creative_brief: "A quiet shot.",
     model_id: "external-model",
     external_server: state.externalServerConfig,
     ollama_model: null,
@@ -1179,28 +1147,13 @@ test("Generate and Refine payloads are built from state rather than Settings DOM
     context_profile: "auto",
     kv_cache: "auto",
     system_prompt_override: "Custom reference",
-    seed: 3407,
     unload_after: true,
+  };
+  assert.deepEqual(buildGeneratePayload(state, { creativeBrief: "A quiet shot.", seed: 3407 }), {
+    ...common, creative_brief: "A quiet shot.", seed: 3407,
   });
   assert.deepEqual(buildRefinePayload(state, { currentPrompt: "Current", instruction: "Slower", creativeBrief: "Original brief", seed: 99 }), {
-    session_id: state.sessionId,
-    mode: "Reference",
-    duration_seconds: 8,
-    aspect_ratio: "3:2",
-    creative_brief: "Original brief",
-    current_prompt: "Current",
-    instruction: "Slower",
-    model_id: "external-model",
-    external_server: state.externalServerConfig,
-    ollama_model: null,
-    ollama_host: null,
-    api_provider: null,
-    thinking: false,
-    context_profile: "auto",
-    kv_cache: "auto",
-    system_prompt_override: "Custom reference",
-    seed: 99,
-    unload_after: true,
+    ...common, creative_brief: "Original brief", current_prompt: "Current", instruction: "Slower", seed: 99,
   });
 
   selectModelState(state, {
@@ -1433,8 +1386,6 @@ test("Settings opens a large inline editor with separate profile drafts, reset, 
   assert.match(mainSource, /data-thinking/);
   assert.match(mainSource, /data-keep-loaded/);
   assert.match(mainSource, /autoVramControlMarkup\(VRAM_HANDOFF_SUPPORTED\)/);
-  assert.match(vramHandoffSource, />Auto VRAM<\/label>/);
-  assert.match(vramHandoffSource, /data-vram-handoff-control/);
   assert.match(mainSource, /isLocalOllamaHost\(studio\.ollamaHost\)/);
   assert.match(mainSource, /VRAM_HANDOFF_SUPPORTED = typeof app\?\.queuePrompt === "function"/);
   assert.match(mainSource, /installVramHandoff\(app/);

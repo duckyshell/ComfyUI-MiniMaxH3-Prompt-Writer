@@ -21,6 +21,7 @@ from ..context import (
 )
 from ..h3_pipeline import run_h3_pipeline, validate_media_capabilities
 from ..version import VERSION
+from .transport import GenerationConnection
 from .contract import ModelError, server_context_error
 from .api_sampling import sampling_parameters, validate_sampling
 
@@ -221,8 +222,7 @@ class ApiProviderBackend:
     def __init__(self) -> None:
         self.cancel_event = threading.Event()
         self.lock = threading.RLock()
-        self._connection: http.client.HTTPConnection | None = None
-        self._connection_lock = threading.Lock()
+        self._generation = GenerationConnection(self.cancel_event)
         self._connections: dict[str, ApiConnection] = {}
         self._connections_lock = threading.RLock()
         self.model_id: str | None = None
@@ -255,15 +255,7 @@ class ApiProviderBackend:
         self._upstream_providers = set()
 
     def cancel(self) -> bool:
-        self.cancel_event.set()
-        with self._connection_lock:
-            connection = self._connection
-        if connection is not None:
-            try:
-                connection.close()
-            except OSError:
-                pass
-        return True
+        return self._generation.cancel()
 
     def request_unload(self) -> bool:
         return self.cancel()
@@ -760,8 +752,6 @@ class ApiProviderBackend:
                 "The prepared prompt and images exceed this provider request limit.",
                 {"provider": connection.preset, "request_bytes": len(body), "limit_bytes": limit},
             )
-        with self._connection_lock:
-            self._connection = http_connection
         content_parts: list[str] = []
         finish_reason: str | None = None
         terminal_received = False
@@ -769,71 +759,65 @@ class ApiProviderBackend:
         usage_source = "missing"
         request_id: str | None = None
         try:
-            http_connection.request(
-                "POST",
+            with self._generation.request(
+                http_connection, "POST",
                 _api_path(connection.base_url, "chat/completions"),
                 body=body,
                 headers=self._headers(connection, "text/event-stream"),
-            )
-            response = http_connection.getresponse()
-            response_headers = {key.lower(): value for key, value in response.getheaders()}
-            request_id = response_headers.get("x-request-id") or response_headers.get("x-openrouter-request-id")
-            if not 200 <= response.status < 300:
-                raw = response.read()
-                try:
-                    data = json.loads(raw.decode("utf-8")) if raw else {}
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    data = {}
-                raise self._http_error(connection.preset, response.status, data, response_headers)
-            while True:
-                if self.cancel_event.is_set():
-                    raise ModelError("GENERATION_CANCELLED", "Generation was cancelled.")
-                line = response.readline()
-                if not line:
-                    break
-                decoded = line.decode("utf-8", errors="replace").strip()
-                if not decoded or decoded.startswith(":") or not decoded.startswith("data:"):
-                    continue
-                event = decoded[5:].strip()
-                if event == "[DONE]":
-                    terminal_received = True
-                    break
-                try:
-                    chunk = json.loads(event)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(chunk, dict):
-                    continue
-                if isinstance(chunk.get("error"), dict):
-                    message = str(chunk["error"].get("message") or "The provider stream failed.")
-                    raise ModelError(
-                        "API_STREAM_INTERRUPTED",
-                        message,
-                        {"provider": connection.preset, "partial_output": bool(content_parts)},
-                    )
-                if isinstance(chunk.get("usage"), dict):
-                    usage = chunk["usage"]
-                    usage_source = "reported"
-                    cost = usage.get("cost") or usage.get("total_cost")
-                    if isinstance(cost, (int, float)):
-                        self._provider_cost_usd += float(cost)
-                provider_name = chunk.get("provider")
-                if isinstance(provider_name, str) and provider_name:
-                    self._upstream_providers.add(provider_name)
-                choices = chunk.get("choices")
-                if not isinstance(choices, list) or not choices:
-                    continue
-                choice = choices[0] if isinstance(choices[0], dict) else {}
-                delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-                text = delta.get("content")
-                if isinstance(text, str):
-                    content_parts.append(text)
-                elif isinstance(text, list):
-                    for part in text:
-                        if isinstance(part, dict) and isinstance(part.get("text"), str):
-                            content_parts.append(part["text"])
-                if choice.get("finish_reason") is not None:
-                    finish_reason = str(choice["finish_reason"])
+            ) as response:
+                response_headers = {key.lower(): value for key, value in response.getheaders()}
+                request_id = response_headers.get("x-request-id") or response_headers.get("x-openrouter-request-id")
+                if not 200 <= response.status < 300:
+                    raw = response.read()
+                    try:
+                        data = json.loads(raw.decode("utf-8")) if raw else {}
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        data = {}
+                    raise self._http_error(connection.preset, response.status, data, response_headers)
+                for line in self._generation.lines(response):
+                    decoded = line.decode("utf-8", errors="replace").strip()
+                    if not decoded or decoded.startswith(":") or not decoded.startswith("data:"):
+                        continue
+                    event = decoded[5:].strip()
+                    if event == "[DONE]":
+                        terminal_received = True
+                        break
+                    try:
+                        chunk = json.loads(event)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    if isinstance(chunk.get("error"), dict):
+                        message = str(chunk["error"].get("message") or "The provider stream failed.")
+                        raise ModelError(
+                            "API_STREAM_INTERRUPTED",
+                            message,
+                            {"provider": connection.preset, "partial_output": bool(content_parts)},
+                        )
+                    if isinstance(chunk.get("usage"), dict):
+                        usage = chunk["usage"]
+                        usage_source = "reported"
+                        cost = usage.get("cost") or usage.get("total_cost")
+                        if isinstance(cost, (int, float)):
+                            self._provider_cost_usd += float(cost)
+                    provider_name = chunk.get("provider")
+                    if isinstance(provider_name, str) and provider_name:
+                        self._upstream_providers.add(provider_name)
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                    text = delta.get("content")
+                    if isinstance(text, str):
+                        content_parts.append(text)
+                    elif isinstance(text, list):
+                        for part in text:
+                            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                                content_parts.append(part["text"])
+                    if choice.get("finish_reason") is not None:
+                        finish_reason = str(choice["finish_reason"])
         except ModelError:
             raise
         except (OSError, TimeoutError, AttributeError, ValueError, http.client.HTTPException) as error:
@@ -844,11 +828,6 @@ class ApiProviderBackend:
                 "The connection to the API provider was interrupted.",
                 {"provider": connection.preset, "partial_output": bool(content_parts), "reason": str(error)},
             ) from error
-        finally:
-            with self._connection_lock:
-                if self._connection is http_connection:
-                    self._connection = None
-            http_connection.close()
         if not terminal_received and finish_reason is None:
             raise ModelError(
                 "API_STREAM_INTERRUPTED",

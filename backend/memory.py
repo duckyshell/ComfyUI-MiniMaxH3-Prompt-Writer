@@ -1,8 +1,51 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from .context import CONTEXT_PROFILES
+
+
+def gguf_memory_hint(metadata, path: Path, projector: Path | None):
+    """Approximate file and full-attention KV sizes for display only, never admission."""
+    values = (metadata or {}).get("values") or {}
+    if not values or values.get("split.count", 1) != 1:
+        return None
+    prefix = metadata.get("architecture")
+    if not prefix:
+        return None
+
+    def get(key, default=None):
+        return values.get(f"{prefix}.{key}", default)
+
+    blocks = get("block_count")
+    heads = get("attention.head_count_kv")
+    key, value = get("attention.key_length"), get("attention.value_length")
+    interval = get("full_attention_interval", 1)
+    extra = get("nextn_predict_layers", 0)
+    # Standard attention defaults to embedding width divided by query heads.
+    if key is None and value is None and not get("ssm.state_size"):
+        width, queries = get("embedding_length"), get("attention.head_count")
+        if type(width) is int and type(queries) is int and queries > 0 and width % queries == 0:
+            key = value = width // queries
+    if (get("attention.sliding_window") or get("attention.kv_lora_rank")
+            or get("attention.shared_kv_layers") or get("attention.indexer.head_count")
+            or (get("ssm.state_size") and interval == 1)
+            or not all(type(n) is int and 0 < n <= 65536 for n in (blocks, heads, key, value, interval))
+            or type(extra) is not int or not 0 <= extra < blocks):
+        return None
+    layers, remainder = divmod(blocks - extra, interval)
+    if remainder or key % 32 or value % 32:
+        return None
+    try:
+        weights = path.stat().st_size
+        vision = projector.stat().st_size if projector else 0
+    except OSError:
+        return None
+    # GGML Q8_0 stores 32 one-byte values and a two-byte scale per block.
+    elements = layers * heads * (key + value)
+    return {"weights": weights, "projector": vision,
+            "bytes_per_token": {"q8": elements // 32 * 34, "f16": elements * 2}}
 
 
 def estimated_free_vram_mb(model_info: dict[str, Any], runtime_plan: dict[str, Any]) -> int | None:

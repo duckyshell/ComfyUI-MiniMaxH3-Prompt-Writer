@@ -18,7 +18,7 @@ from server import PromptServer
 from .assembly import AssemblyError, assemble_lyrics_request, assemble_refinement, assemble_request
 from .catalog import discover_models_with_diagnostics, find_model, model_setup_catalog, resolve_projector
 from .comfy_state import comfyui_runtime_snapshot
-from .devlog import DEVELOPER_MODE, LOG_PATH, PeakVRAMMonitor, gpu_memory_snapshot, write_event
+from .devlog import PeakVRAMMonitor, gpu_memory_snapshot
 from .guides import MODE_GUIDES, guide_catalog, guide_for_mode
 from .media import CACHE_ROOT, MAX_FILE_BYTES, MODE_LIMITS, STORE, MediaError, parse_session_id
 from .media_editor import browser_source, commit_edit, prepare_edit, video_frame
@@ -564,9 +564,9 @@ async def get_status(request: web.Request) -> web.Response:
         **backend_status,
         "backend_ready": True,
         "model_backend_ready": True,
-        "developer_mode": DEVELOPER_MODE,
+        "developer_mode": False,
         "version": VERSION,
-        "developer_log_path": str(LOG_PATH) if DEVELOPER_MODE else None,
+        "developer_log_path": None,
         "gpu_memory": gpu_memory_snapshot(),
         "comfyui": comfyui_status,
         "prompt_residency": {
@@ -768,80 +768,55 @@ async def generate(request: web.Request) -> web.Response:
     try:
         return web.json_response(await generate_prompt(body, assembled))
     except ModelError as error:
-        status = 499 if error.code == "GENERATION_CANCELLED" else _model_error_status(error)
-        return _error(error.code, error.message, status=status, details=error.details)
+        return _error(error.code, error.message, status=_model_error_status(error), details=error.details)
 
 
-async def generate_prompt(body: dict[str, Any], assembled: dict[str, Any] | None = None, *, writer_key: str | None = None) -> dict[str, Any]:
+async def generate_prompt(body: dict[str, Any], assembled: dict[str, Any] | None = None) -> dict[str, Any]:
     """The same validated generation pipeline for HTTP, one-shot and graph execution."""
-    if assembled is None:
-        assembled = assemble_request(body)
+    return await _execute_generation(body, assembled if assembled is not None else assemble_request(body), "generate")
+
+
+async def _execute_generation(body: dict[str, Any], assembled: dict[str, Any], operation: str) -> dict[str, Any]:
     request_id = _claim_generation_request(body.get("session_id"))
     if request_id is None:
         raise ModelError("GENERATION_BUSY", "Another H3 Prompt Writer request is already running.")
     try:
         model, backend, runtime_plan = await _prepare_generation_runtime(body, assembled, request_id)
-    except BaseException:
-        _release_generation_request(request_id)
-        raise
+        request_started = time.perf_counter()
+        vram_monitor = PeakVRAMMonitor()
+        _set_request_phase(request_id, "loading_model")
+        try:
+            vram_monitor.start()
+            result, cancellation = await _run_thread_worker(
+                backend.generate,
+                model,
+                assembled,
+                body["session_id"],
+                on_cancel=backend.cancel,
+                thinking=body.get("thinking", False),
+                seed=body.get("seed"),
+                unload_after=body.get("unload_after", True),
+                context_profile=body.get("context_profile", "auto"),
+                kv_cache=body.get("kv_cache", "auto"),
+                runtime_plan=runtime_plan,
+                on_phase=lambda phase: _set_request_phase(request_id, phase),
+            )
+            _propagate_worker_cancellation(cancellation)
+            total_seconds = round(time.perf_counter() - request_started, 3)
+        finally:
+            peak_vram_mb = vram_monitor.stop()
 
-    request_started = time.perf_counter()
-    vram_monitor = PeakVRAMMonitor()
-    vram_monitor.start()
-    _set_request_phase(request_id, "loading_model")
-    write_event(
-        "request_started",
-        request_id=request_id,
-        operation="generate",
-        model={"id": writer_key or model["id"], "name": model["name"], "family": model["family"], "format": model.get("format")},
-        thinking=body.get("thinking", False),
-        seed=body.get("seed"),
-        unload_after=body.get("unload_after", True),
-        context_profile=runtime_plan["context_profile"],
-        kv_cache=runtime_plan["kv_cache"],
-        input=assembled["input"],
-    )
-
-    def on_phase(phase: str) -> None:
-        _set_request_phase(request_id, phase)
-        write_event("phase", request_id=request_id, operation="generate", phase=phase, elapsed_seconds=round(time.perf_counter() - request_started, 3))
-
-    try:
-        result, cancellation = await _run_thread_worker(
-            backend.generate,
-            model,
-            assembled,
-            body["session_id"],
-            on_cancel=backend.cancel,
-            thinking=body.get("thinking", False),
-            seed=body.get("seed"),
-            unload_after=body.get("unload_after", True),
-            context_profile=body.get("context_profile", "auto"),
-            kv_cache=body.get("kv_cache", "auto"),
-            runtime_plan=runtime_plan,
-            on_phase=on_phase,
-        )
-        _propagate_worker_cancellation(cancellation)
-        total_seconds = round(time.perf_counter() - request_started, 3)
-        peak_vram_mb = vram_monitor.stop()
-        debug_input_sequence = result.pop("debug_input_sequence", None)
-        _set_generation_cache(body["session_id"], body["mode"], {
-            "mode": body["mode"],
-            "duration_seconds": assembled["input"]["duration_seconds"],
-            "aspect_ratio": assembled["input"]["aspect_ratio"],
-            "creative_brief": assembled["input"]["creative_brief"],
-            "lyrics": assembled["input"].get("lyrics", ""),
-        })
-        write_event(
-            "request_succeeded",
-            request_id=request_id,
-            operation="generate",
-            total_seconds=total_seconds,
-            peak_vram_mb=peak_vram_mb,
-            metrics={key: result[key] for key in ("input_tokens", "output_tokens", "generation_seconds", "media_processing_seconds", "visual_input_count", "video_frame_count", "video_sheet_count", "estimated_input_tokens", "estimated_visual_tokens", "reserved_output_tokens", "text_token_source", "vision_budget_applied", "thinking_fallback", "thinking_attempt_tokens", "reasoning_tokens", "primary_finish_reason", "format_repair_attempted", "format_repair_applied", "format_repair_reason", "format_repair_failure", "format_repair_method", "format_repair_multimodal", "format_repair_tokens", "tokens_per_second", "cold_start", "model_load_seconds", "context_profile", "context_tokens", "kv_cache", "max_output_tokens", "thinking_budget_reduced", "prompt_audit", "api_provider", "provider_request_count", "usage_source", "provider_request_ids", "provider_cost_usd", "upstream_providers") if key in result},
-            input_sequence=debug_input_sequence if DEVELOPER_MODE else None,
-            output=result["prompt"],
-        )
+        result.pop("debug_input_sequence", None)
+        if operation == "refine_lyrics" and len(result["prompt"]) > 4000:
+            raise ModelError("LYRICS_TOO_LONG", "The generated Lyrics exceed 4,000 characters. Shorten the request and try again.")
+        if operation == "generate":
+            _set_generation_cache(body["session_id"], body["mode"], {
+                "mode": body["mode"],
+                "duration_seconds": assembled["input"]["duration_seconds"],
+                "aspect_ratio": assembled["input"]["aspect_ratio"],
+                "creative_brief": assembled["input"]["creative_brief"],
+                "lyrics": assembled["input"].get("lyrics", ""),
+            })
         return {
             "request_id": request_id,
             "model_id": model["id"],
@@ -850,19 +825,7 @@ async def generate_prompt(body: dict[str, Any], assembled: dict[str, Any] | None
             "peak_vram_mb": peak_vram_mb,
             **result,
         }
-    except ModelError as error:
-        peak_vram_mb = vram_monitor.stop()
-        write_event(
-            "request_failed",
-            request_id=request_id,
-            operation="generate",
-            total_seconds=round(time.perf_counter() - request_started, 3),
-            peak_vram_mb=peak_vram_mb,
-            error={"code": error.code} if writer_key else {"code": error.code, "message": error.message, "details": error.details},
-        )
-        raise
     finally:
-        vram_monitor.stop()
         _release_generation_request(request_id)
 
 
@@ -1064,95 +1027,11 @@ async def refine(request: web.Request) -> web.Response:
         code = error.code if isinstance(error, MediaError) else "GUIDE_LOAD_FAILED"
         return _error(code, str(error), status=500)
 
-    request_id = _claim_generation_request(body["session_id"])
-    if request_id is None:
-        return _error("GENERATION_BUSY", "Another H3 Prompt Writer request is already running.", status=409)
     try:
-        model, backend, runtime_plan = await _prepare_generation_runtime(body, assembled, request_id)
+        result = await _execute_generation(body, assembled, "refine_lyrics" if lyrics_request else "refine")
+        return web.json_response(result)
     except ModelError as error:
-        _release_generation_request(request_id)
-        status = 499 if error.code == "GENERATION_CANCELLED" else _model_error_status(error)
-        return _error(error.code, error.message, status=status, details=error.details)
-    except BaseException:
-        _release_generation_request(request_id)
-        raise
-
-    request_started = time.perf_counter()
-    vram_monitor = PeakVRAMMonitor()
-    vram_monitor.start()
-    _set_request_phase(request_id, "loading_model")
-    operation = "refine_lyrics" if lyrics_request else "refine"
-    write_event(
-        "request_started",
-        request_id=request_id,
-        operation=operation,
-        model={"id": model["id"], "name": model["name"], "family": model["family"], "format": model.get("format")},
-        thinking=body.get("thinking", False),
-        seed=body.get("seed"),
-        unload_after=body.get("unload_after", True),
-        context_profile=runtime_plan["context_profile"],
-        kv_cache=runtime_plan["kv_cache"],
-        input=assembled["input"],
-    )
-
-    def on_phase(phase: str) -> None:
-        _set_request_phase(request_id, phase)
-        write_event("phase", request_id=request_id, operation=operation, phase=phase, elapsed_seconds=round(time.perf_counter() - request_started, 3))
-
-    try:
-        result, cancellation = await _run_thread_worker(
-            backend.generate,
-            model,
-            assembled,
-            body["session_id"],
-            on_cancel=backend.cancel,
-            thinking=body.get("thinking", False),
-            seed=body.get("seed"),
-            unload_after=body.get("unload_after", True),
-            context_profile=body.get("context_profile", "auto"),
-            kv_cache=body.get("kv_cache", "auto"),
-            runtime_plan=runtime_plan,
-            on_phase=on_phase,
-        )
-        _propagate_worker_cancellation(cancellation)
-        if lyrics_request and len(result["prompt"]) > 4000:
-            raise ModelError("LYRICS_TOO_LONG", "The generated Lyrics exceed 4,000 characters. Shorten the request and try again.")
-        total_seconds = round(time.perf_counter() - request_started, 3)
-        peak_vram_mb = vram_monitor.stop()
-        debug_input_sequence = result.pop("debug_input_sequence", None)
-        write_event(
-            "request_succeeded",
-            request_id=request_id,
-            operation=operation,
-            total_seconds=total_seconds,
-            peak_vram_mb=peak_vram_mb,
-            metrics={key: result[key] for key in ("input_tokens", "output_tokens", "generation_seconds", "media_processing_seconds", "visual_input_count", "video_frame_count", "video_sheet_count", "estimated_input_tokens", "estimated_visual_tokens", "reserved_output_tokens", "text_token_source", "vision_budget_applied", "thinking_fallback", "thinking_attempt_tokens", "reasoning_tokens", "primary_finish_reason", "format_repair_attempted", "format_repair_applied", "format_repair_reason", "format_repair_failure", "format_repair_method", "format_repair_multimodal", "format_repair_tokens", "tokens_per_second", "cold_start", "model_load_seconds", "context_profile", "context_tokens", "kv_cache", "max_output_tokens", "thinking_budget_reduced", "prompt_audit", "api_provider", "provider_request_count", "usage_source", "provider_request_ids", "provider_cost_usd", "upstream_providers") if key in result},
-            input_sequence=debug_input_sequence if DEVELOPER_MODE else None,
-            output=result["prompt"],
-        )
-        return web.json_response({
-            "request_id": request_id,
-            "model_id": model["id"],
-            "thinking": body.get("thinking", False),
-            "total_seconds": total_seconds,
-            "peak_vram_mb": peak_vram_mb,
-            **result,
-        })
-    except ModelError as error:
-        peak_vram_mb = vram_monitor.stop()
-        write_event(
-            "request_failed",
-            request_id=request_id,
-            operation=operation,
-            total_seconds=round(time.perf_counter() - request_started, 3),
-            peak_vram_mb=peak_vram_mb,
-            error={"code": error.code, "message": error.message, "details": error.details},
-        )
-        status = 499 if error.code == "GENERATION_CANCELLED" else _model_error_status(error)
-        return _error(error.code, error.message, status=status, details=error.details)
-    finally:
-        vram_monitor.stop()
-        _release_generation_request(request_id)
+        return _error(error.code, error.message, status=_model_error_status(error), details=error.details)
 
 
 @routes.post(f"{ROUTE_PREFIX}/media/upload")

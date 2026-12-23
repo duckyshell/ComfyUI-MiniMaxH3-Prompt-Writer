@@ -1,11 +1,6 @@
 from __future__ import annotations
 
 import threading
-from typing import Any
-
-
-DEVELOPER_MODE = False
-LOG_PATH = None
 
 
 def gpu_memory_snapshot() -> dict[str, int] | None:
@@ -55,7 +50,3 @@ class PeakVRAMMonitor:
             self._thread = None
         self._sample()
         return self.peak_used_mb
-
-
-def write_event(event: str, **fields: Any) -> None:
-    del event, fields

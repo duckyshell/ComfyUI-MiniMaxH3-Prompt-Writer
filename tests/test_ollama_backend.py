@@ -1,11 +1,11 @@
 import json
 import socket
 import threading
-import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
+from tests.http_fixtures import assert_stream_cancelled, stalled_stream
 from backend.models.contract import ModelError
 from backend.models.ollama_backend import (
     OLLAMA_MODEL_TIERS,
@@ -89,19 +89,7 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
             self._json({"done": True})
         elif self.path == "/api/chat":
             if payload.get("options", {}).get("top_k") == 999:
-                self.send_response(200)
-                self.send_header("Content-Type", "application/x-ndjson")
-                self.end_headers()
-                type(self).slow_started.set()
-                try:
-                    for index in range(100):
-                        chunk = {"message": {"content": str(index)}, "done": False}
-                        self.wfile.write((json.dumps(chunk) + "\n").encode("utf-8"))
-                        self.wfile.flush()
-                        time.sleep(0.03)
-                except OSError:
-                    pass
-                return
+                return stalled_stream(self)
             events = [{"message": {"content": "OLLAMA_"}, "done": False}]
             if type(self).stream_error:
                 events.append({"error": "runner stopped"})
@@ -606,28 +594,12 @@ class OllamaBackendTests(unittest.TestCase):
         self.assertNotIn("gemma4:test", self.backend.retained_models)
 
     def test_cancel_interrupts_native_stream(self):
-        result = {}
-
-        def run_request():
-            try:
-                self.backend._chat_completion(
-                    "gemma4:test", {"context_tokens": 8192},
-                    messages=[{"role": "user", "content": "slow"}],
-                    temperature=1.0, top_p=0.95, top_k=999, max_tokens=1536, seed=None, thinking=False,
-                )
-            except Exception as error:
-                result["error"] = error
-
-        self.backend.prepare_request()
-        thread = threading.Thread(target=run_request)
-        thread.start()
-        self.assertTrue(_FakeOllamaHandler.slow_started.wait(timeout=2))
-        self.backend.cancel()
-        thread.join(timeout=2)
-
-        self.assertFalse(thread.is_alive())
-        self.assertIsInstance(result.get("error"), ModelError)
-        self.assertEqual(result["error"].code, "GENERATION_CANCELLED")
+        assert_stream_cancelled(
+            self, _FakeOllamaHandler, self.backend._chat_completion,
+            "gemma4:test", {"context_tokens": 8192},
+            messages=[{"role": "user", "content": "slow"}],
+            temperature=1.0, top_p=0.95, top_k=999, max_tokens=1536, seed=None, thinking=False,
+        )
 
 
 if __name__ == "__main__":

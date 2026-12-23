@@ -82,15 +82,15 @@ class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_direct_auto_only_downsizes_a_complete_measured_fit(self):
         backend = MagicMock()
-        backend.status.return_value = {"loaded":False}
-        model = {"id":"m", "family":"gguf", "estimated_free_vram_mb":{"low":5000,"standard":9000}}
+        backend.status.return_value = {"loaded": False}
+        model = {"id": "m", "family": "gguf", "estimated_free_vram_mb": {"low": 5000, "standard": 9000}}
         plan = dict(requested_context_profile="auto", context_profile="standard", context_tokens=16384,
                     kv_cache="q8", estimated_input_tokens=5632, reserved_output_tokens=2560,
-                    available_context_profiles=["low","standard"])
-        with patch.object(routes,"gpu_memory_snapshot",return_value={"free_mb":6000}):
+                    available_context_profiles=["low", "standard"])
+        with patch.object(routes, "gpu_memory_snapshot", return_value={"free_mb": 6000}):
             reduced = plan.copy()
             await routes._memory_preflight(backend, model, reduced)
-            self.assertEqual(reduced, {**plan, "context_profile":"low", "context_tokens":8192})
+            self.assertEqual(reduced, {**plan, "context_profile": "low", "context_tokens": 8192})
             for override in (dict(estimated_input_tokens=5633), dict(thinking=True),
                              dict(initial_context_tokens=8192), dict(requested_context_profile="standard")):
                 with self.subTest(**override), self.assertRaises(routes.ModelError):
@@ -99,10 +99,10 @@ class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_direct_vision_switch_rechecks_vram_even_at_the_same_context(self):
         backend = type(routes.GGUF_BACKEND)()
-        model = {"id":"m", "projector":"vision", "estimated_free_vram_mb":{"standard":9000}}
-        plan = {"context_profile":"standard", "context_tokens":16384, "kv_cache":"q8", "text_only":False}
+        model = {"id": "m", "projector": "vision", "estimated_free_vram_mb": {"standard": 9000}}
+        plan = {"context_profile": "standard", "context_tokens": 16384, "kv_cache": "q8", "text_only": False}
         backend.model_id, backend.model = "m", object()
-        with patch.object(backend, "unload") as unload, patch.object(routes, "gpu_memory_snapshot", return_value={"free_mb":100}):
+        with patch.object(backend, "unload") as unload, patch.object(routes, "gpu_memory_snapshot", return_value={"free_mb": 100}):
             backend.runtime_signature = ("m", 16384, "q8", "multimodal", "vision")
             await routes._memory_preflight(backend, model, plan)
             unload.assert_not_called()
@@ -210,22 +210,11 @@ class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
 
 
     def setUp(self):
-        routes.STATE.update({
-            "phase": "idle",
-            "active_request_id": None,
-            "selected_model_id": None,
-            "selected_model_family": None,
-            "selected_model_endpoint": None,
-            "cancel_requested": False,
-            "pending_unload_family": None,
-            "pending_unload_model_id": None,
-            "pending_unload_endpoint": None,
-            "media_mutation_active": False,
-        })
-        routes.GENERATION_CACHE.clear()
-        routes.GENERATION_CACHE_ACCESS.clear()
+        self.reset_routes()
+        self.addCleanup(self.reset_routes)
 
-    def tearDown(self):
+    @staticmethod
+    def reset_routes():
         routes.STATE.update({
             "phase": "idle",
             "active_request_id": None,
@@ -1037,25 +1026,38 @@ class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
         commit.assert_not_called();invalidate.assert_not_called()
         self.assertFalse(routes.STATE["media_mutation_active"])
 
+    async def run_generation(self, route, body, assembler, assembled, outcome):
+        backend = MagicMock(manages_gpu_memory=False)
+        backend.preflight.return_value = {"context_profile": "auto", "kv_cache": "auto"}
+        backend.generate.side_effect = [outcome]
+        model = {"id": "test-model", "name": "Test", "family": "test"}
+        with (
+            patch.object(routes, assembler, return_value=assembled) as assemble,
+            patch.object(routes, "_resolve_model", return_value=model),
+            patch.dict(routes.BACKENDS, {"test": backend}),
+            patch.object(routes, "PeakVRAMMonitor") as monitor,
+        ):
+            monitor.return_value.stop.return_value = 0
+            response = await route(_Request(body=body))
+        if assembler == "assemble_refinement":
+            assemble.assert_called_once()
+        else:
+            assemble.assert_called_once_with(body)
+        backend.generate.assert_called_once()
+        monitor.return_value.stop.assert_called_once()
+        self.assertEqual(routes.STATE["phase"], "idle")
+        self.assertIsNone(routes.STATE["active_request_id"])
+        return response
+
     async def test_generate_success_caches_only_task_context_and_always_returns_to_idle(self):
         body = self.generation_body("Use <Video 1>.")
         assembled = {"input": {"duration_seconds": 10, "aspect_ratio": "16:9", "creative_brief": body["creative_brief"]}}
-        model = {"id": "test-model", "name": "Test", "family": "test"}
-        backend = MagicMock(manages_gpu_memory=False)
-        backend.preflight.return_value = {"context_profile": "auto", "kv_cache": "auto"}
-        backend.generate.return_value = {"prompt": "Generated prompt"}
-        monitor = MagicMock()
-        monitor.stop.return_value = 0
-        with (
-            patch.object(routes, "assemble_request", return_value=assembled),
-            patch.object(routes, "_resolve_model", new_callable=AsyncMock, return_value=model),
-            patch.dict(routes.BACKENDS, {"test": backend}),
-            patch.object(routes, "PeakVRAMMonitor", return_value=monitor),
-            patch.object(routes, "write_event"),
-        ):
-            response = await routes.generate(_Request(body=body))
-
+        response = await self.run_generation(
+            routes.generate, body, "assemble_request", assembled,
+            {"prompt": "Generated prompt", "debug_input_sequence": ["private"]},
+        )
         self.assertEqual(response.status, 200)
+        self.assertNotIn("debug_input_sequence", self.payload(response))
         self.assertEqual(self.payload(response)["prompt"], "Generated prompt")
         self.assertEqual(routes.GENERATION_CACHE[(self.session_id, "Reference")], {
             "mode": "Reference",
@@ -1064,8 +1066,6 @@ class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
             "creative_brief": "Use <Video 1>.",
             "lyrics": "",
         })
-        self.assertEqual(routes.STATE["phase"], "idle")
-        self.assertIsNone(routes.STATE["active_request_id"])
 
     async def test_refine_failure_does_not_overwrite_cache_and_returns_to_idle(self):
         body = {
@@ -1076,26 +1076,13 @@ class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
         cache_key = (self.session_id, "Reference")
         routes.GENERATION_CACHE[cache_key] = {"prompt": "Current prompt"}
         assembled = {"input": {"instruction": body["instruction"]}}
-        model = {"id": "test-model", "name": "Test", "family": "test"}
-        backend = MagicMock(manages_gpu_memory=False)
-        backend.preflight.return_value = {"context_profile": "auto", "kv_cache": "auto"}
-        backend.generate.side_effect = routes.ModelError("GENERATION_FAILED", "Generation failed.")
-        monitor = MagicMock()
-        monitor.stop.return_value = 0
-        with (
-            patch.object(routes, "assemble_refinement", return_value=assembled),
-            patch.object(routes, "_resolve_model", new_callable=AsyncMock, return_value=model),
-            patch.dict(routes.BACKENDS, {"test": backend}),
-            patch.object(routes, "PeakVRAMMonitor", return_value=monitor),
-            patch.object(routes, "write_event"),
-        ):
-            response = await routes.refine(_Request(body=body))
-
+        response = await self.run_generation(
+            routes.refine, body, "assemble_refinement", assembled,
+            routes.ModelError("GENERATION_FAILED", "Generation failed."),
+        )
         self.assertEqual(response.status, 400)
         self.assertEqual(self.payload(response)["error"]["code"], "GENERATION_FAILED")
         self.assertEqual(routes.GENERATION_CACHE[cache_key]["prompt"], "Current prompt")
-        self.assertEqual(routes.STATE["phase"], "idle")
-        self.assertIsNone(routes.STATE["active_request_id"])
 
     async def test_lyrics_refine_uses_its_assembly_and_does_not_change_caption_cache(self):
         body = {
@@ -1111,25 +1098,13 @@ class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
         cache_key = (self.session_id, "Music3")
         routes.GENERATION_CACHE[cache_key] = {"prompt": "Existing caption"}
         assembled = {"input": {"target": "lyrics"}}
-        model = {"id": "test-model", "name": "Test", "family": "test"}
-        backend = MagicMock(manages_gpu_memory=False)
-        backend.preflight.return_value = {"context_profile": "auto", "kv_cache": "auto"}
-        backend.generate.return_value = {"prompt": "[Verse]\nNew Lyrics"}
-        monitor = MagicMock()
-        monitor.stop.return_value = 0
-        with (
-            patch.object(routes, "assemble_lyrics_request", return_value=assembled) as assemble_lyrics,
-            patch.object(routes, "assemble_refinement") as assemble_caption,
-            patch.object(routes, "_resolve_model", new_callable=AsyncMock, return_value=model),
-            patch.dict(routes.BACKENDS, {"test": backend}),
-            patch.object(routes, "PeakVRAMMonitor", return_value=monitor),
-            patch.object(routes, "write_event"),
-        ):
-            response = await routes.refine(_Request(body=body))
-
+        with patch.object(routes, "assemble_refinement") as assemble_caption:
+            response = await self.run_generation(
+                routes.refine, body, "assemble_lyrics_request", assembled,
+                {"prompt": "[Verse]\nNew Lyrics"},
+            )
         self.assertEqual(response.status, 200)
         self.assertEqual(self.payload(response)["prompt"], "[Verse]\nNew Lyrics")
-        assemble_lyrics.assert_called_once_with(body)
         assemble_caption.assert_not_called()
         self.assertEqual(routes.GENERATION_CACHE[cache_key], {"prompt": "Existing caption"})
 
@@ -1144,24 +1119,14 @@ class RouteStabilityTests(unittest.IsolatedAsyncioTestCase):
             "instruction": "Create Lyrics.",
             "use_music_brief": False,
         }
-        model = {"id": "test-model", "name": "Test", "family": "test"}
-        backend = MagicMock(manages_gpu_memory=False)
-        backend.preflight.return_value = {"context_profile": "auto", "kv_cache": "auto"}
-        backend.generate.return_value = {"prompt": "x" * 4001}
-        monitor = MagicMock()
-        monitor.stop.return_value = 0
-        with (
-            patch.object(routes, "assemble_lyrics_request", return_value={"input": {"target": "lyrics"}}),
-            patch.object(routes, "_resolve_model", new_callable=AsyncMock, return_value=model),
-            patch.dict(routes.BACKENDS, {"test": backend}),
-            patch.object(routes, "PeakVRAMMonitor", return_value=monitor),
-            patch.object(routes, "write_event"),
-        ):
-            response = await routes.refine(_Request(body=body))
+        assembled = {"input": {"target": "lyrics"}}
+        response = await self.run_generation(
+            routes.refine, body, "assemble_lyrics_request", assembled,
+            {"prompt": "x" * 4001},
+        )
 
         self.assertEqual(response.status, 400)
         self.assertEqual(self.payload(response)["error"]["code"], "LYRICS_TOO_LONG")
-        self.assertEqual(routes.STATE["phase"], "idle")
 
     async def test_successful_media_mutations_return_updated_assets(self):
         assets = [{"id": "second"}, {"id": "first"}]

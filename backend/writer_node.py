@@ -190,7 +190,7 @@ async def generate_from_snapshot(state, assets, brief, width, height, *, workflo
         "duration_seconds": state.get("seconds", 5), "aspect_ratio": target_ratio(width, height),
         "seed": state.get("seed", 0), "unload_after": workflow or options.get("unload_after", True),
     }
-    task = asyncio.create_task(generate_prompt(body, writer_key=generation["key"]))
+    task = asyncio.create_task(generate_prompt(body))
     try:
         if workflow:
             from comfy.model_management import throw_exception_if_processing_interrupted

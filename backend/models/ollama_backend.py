@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from ..context import CONTEXT_PROFILES, ContextPlanError, estimate_text_tokens, plan_context
 from ..h3_pipeline import run_h3_pipeline, validate_media_capabilities
+from .transport import GenerationConnection
 from .contract import ModelError
 
 
@@ -195,8 +196,7 @@ class OllamaBackend:
         self.cancel_event = threading.Event()
         self.force_unload_event = threading.Event()
         self.lock = threading.RLock()
-        self._connection: http.client.HTTPConnection | None = None
-        self._connection_lock = threading.Lock()
+        self._generation = GenerationConnection(self.cancel_event)
         self._details_cache: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self._last_load_duration = 0
         self._retained_models: dict[str, set[str]] = {self.endpoint: set()}
@@ -214,15 +214,7 @@ class OllamaBackend:
         self.force_unload_event.clear()
 
     def cancel(self) -> bool:
-        self.cancel_event.set()
-        with self._connection_lock:
-            connection = self._connection
-        if connection is not None:
-            try:
-                connection.close()
-            except OSError:
-                pass
-        return True
+        return self._generation.cancel()
 
     def request_unload(self) -> bool:
         self.force_unload_event.set()
@@ -247,7 +239,6 @@ class OllamaBackend:
         *,
         endpoint: str | None = None,
         timeout: int = CONNECT_TIMEOUT_SECONDS,
-        track: bool = False,
     ) -> dict[str, Any]:
         resolved_endpoint, connect_host = _normalize_ollama_target(endpoint or self.endpoint)
         connection = self._connection_for(timeout, resolved_endpoint, connect_host=connect_host)
@@ -257,16 +248,11 @@ class OllamaBackend:
             headers["Host"] = urlsplit(resolved_endpoint).netloc
         if body is not None:
             headers["Content-Type"] = "application/json"
-        if track:
-            with self._connection_lock:
-                self._connection = connection
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
             raw = response.read()
         except (OSError, TimeoutError, AttributeError, ValueError, http.client.HTTPException) as error:
-            if self.cancel_event.is_set() and track:
-                raise ModelError("GENERATION_CANCELLED", "Generation was cancelled.") from error
             raise ModelError(
                 "OLLAMA_NOT_RUNNING",
                 "Ollama is installed but its local service is not responding."
@@ -275,10 +261,6 @@ class OllamaBackend:
                 {"url": resolved_endpoint, "reason": str(error)},
             ) from error
         finally:
-            if track:
-                with self._connection_lock:
-                    if self._connection is connection:
-                        self._connection = None
             connection.close()
         try:
             data = json.loads(raw.decode("utf-8")) if raw else {}
@@ -520,64 +502,51 @@ class OllamaBackend:
         headers = {"Accept": "application/x-ndjson", "Content-Type": "application/json"}
         if connect_host is not None:
             headers["Host"] = urlsplit(endpoint).netloc
-        with self._connection_lock:
-            self._connection = connection
         content_parts: list[str] = []
         finish_reason = "stop"
         terminal_received = False
         prompt_tokens = 0
         completion_tokens = 0
         try:
-            connection.request(
-                "POST", "/api/chat", body=body,
+            with self._generation.request(
+                connection, "POST", "/api/chat", body=body,
                 headers=headers,
-            )
-            response = connection.getresponse()
-            if not 200 <= response.status < 300:
-                raw = response.read()
-                try:
-                    error_data = json.loads(raw.decode("utf-8")) if raw else {}
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    error_data = {}
-                raise ModelError(
-                    "OLLAMA_REQUEST_FAILED",
-                    str(error_data.get("error") or f"Ollama returned HTTP {response.status}."),
-                    {"status": response.status, "response": error_data},
-                )
-            while True:
-                if self.cancel_event.is_set():
-                    raise ModelError("GENERATION_CANCELLED", "Generation was cancelled.")
-                line = response.readline()
-                if not line:
-                    break
-                try:
-                    chunk = json.loads(line.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError) as error:
-                    raise ModelError("OLLAMA_INVALID_RESPONSE", "Ollama returned an invalid stream event.") from error
-                if isinstance(chunk.get("error"), str):
-                    raise ModelError("OLLAMA_STREAM_ERROR", chunk["error"])
-                message = chunk.get("message")
-                if isinstance(message, dict) and isinstance(message.get("content"), str):
-                    content_parts.append(message["content"])
-                if chunk.get("done") is True:
-                    terminal_received = True
-                    done_reason = str(chunk.get("done_reason") or "stop")
-                    finish_reason = "length" if done_reason == "length" else "stop"
-                    prompt_tokens = int(chunk.get("prompt_eval_count") or 0)
-                    completion_tokens = int(chunk.get("eval_count") or 0)
-                    self._last_load_duration = int(chunk.get("load_duration") or 0)
-                    break
+            ) as response:
+                if not 200 <= response.status < 300:
+                    raw = response.read()
+                    try:
+                        error_data = json.loads(raw.decode("utf-8")) if raw else {}
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        error_data = {}
+                    raise ModelError(
+                        "OLLAMA_REQUEST_FAILED",
+                        str(error_data.get("error") or f"Ollama returned HTTP {response.status}."),
+                        {"status": response.status, "response": error_data},
+                    )
+                for line in self._generation.lines(response):
+                    try:
+                        chunk = json.loads(line.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                        raise ModelError("OLLAMA_INVALID_RESPONSE", "Ollama returned an invalid stream event.") from error
+                    if isinstance(chunk.get("error"), str):
+                        raise ModelError("OLLAMA_STREAM_ERROR", chunk["error"])
+                    message = chunk.get("message")
+                    if isinstance(message, dict) and isinstance(message.get("content"), str):
+                        content_parts.append(message["content"])
+                    if chunk.get("done") is True:
+                        terminal_received = True
+                        done_reason = str(chunk.get("done_reason") or "stop")
+                        finish_reason = "length" if done_reason == "length" else "stop"
+                        prompt_tokens = int(chunk.get("prompt_eval_count") or 0)
+                        completion_tokens = int(chunk.get("eval_count") or 0)
+                        self._last_load_duration = int(chunk.get("load_duration") or 0)
+                        break
         except ModelError:
             raise
         except (OSError, TimeoutError, AttributeError, ValueError, http.client.HTTPException) as error:
             if self.cancel_event.is_set():
                 raise ModelError("GENERATION_CANCELLED", "Generation was cancelled.") from error
             raise ModelError("OLLAMA_REQUEST_FAILED", "The connection to Ollama was interrupted.", {"reason": str(error)}) from error
-        finally:
-            with self._connection_lock:
-                if self._connection is connection:
-                    self._connection = None
-            connection.close()
         if not terminal_received:
             raise ModelError(
                 "OLLAMA_STREAM_ERROR",

@@ -14,6 +14,7 @@ from ..context import (
     estimate_text_tokens,
 )
 from ..h3_pipeline import run_h3_pipeline, validate_media_capabilities
+from .transport import GenerationConnection
 from .contract import ModelError, server_context_error
 from .external_lifecycle import RouterLifecycle
 
@@ -121,8 +122,7 @@ class ExternalServerBackend:
         self.chat_handler: _RemoteChatHandler | None = None
         self.cancel_event = threading.Event()
         self.lock = threading.RLock()
-        self._connection: http.client.HTTPConnection | None = None
-        self._connection_lock = threading.Lock()
+        self._generation = GenerationConnection(self.cancel_event)
         self._keys = {}
         self.router = RouterLifecycle(self._request_json)
         self._unload_requested = threading.Event()
@@ -143,15 +143,7 @@ class ExternalServerBackend:
         self._unload_requested.clear()
 
     def cancel(self) -> bool:
-        self.cancel_event.set()
-        with self._connection_lock:
-            connection = self._connection
-        if connection is not None:
-            try:
-                connection.close()
-            except OSError:
-                pass
-        return True
+        return self._generation.cancel()
 
     def request_unload(self) -> bool:
         self._unload_requested.set()
@@ -188,13 +180,10 @@ class ExternalServerBackend:
         headers = {"Accept": "application/json", **self._auth_headers(endpoint)}
         if body is not None:
             headers["Content-Type"] = "application/json"
-        if path == "/models/load":
-            with self._connection_lock:
-                self._connection = connection
         try:
-            connection.request(method, path, body=body, headers=headers)
-            response = connection.getresponse()
-            raw = response.read()
+            with self._generation.request(connection, method, path, body=body, headers=headers,
+                                          track=path == "/models/load") as response:
+                raw = response.read()
         except (OSError, TimeoutError, AttributeError, ValueError, http.client.HTTPException) as error:
             if self.cancel_event.is_set():
                 raise ModelError("GENERATION_CANCELLED", "Generation was cancelled.") from error
@@ -203,11 +192,6 @@ class ExternalServerBackend:
                 "H3 Prompt Writer could not reach the local llama.cpp server.",
                 {"url": endpoint, "reason": self._redact(error)},
             ) from error
-        finally:
-            with self._connection_lock:
-                if self._connection is connection:
-                    self._connection = None
-            connection.close()
         try:
             data = json.loads(raw.decode("utf-8")) if raw else {}
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -241,69 +225,61 @@ class ExternalServerBackend:
         connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
         connection = connection_type(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80), timeout=REQUEST_TIMEOUT_SECONDS)
         body = json.dumps(payload).encode("utf-8")
-        with self._connection_lock:
-            self._connection = connection
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         finish_reason = None
         terminal_received = False
         usage: dict[str, Any] = {}
         try:
-            connection.request(
-                "POST",
+            with self._generation.request(
+                connection, "POST",
                 "/v1/chat/completions",
                 body=body,
                 headers={"Accept": "text/event-stream", "Content-Type": "application/json", **self._auth_headers(endpoint)},
-            )
-            response = connection.getresponse()
-            if not 200 <= response.status < 300:
-                raw = response.read()
-                try:
-                    data = json.loads(raw.decode("utf-8")) if raw else {}
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    data = {}
-                remote_error = data.get("error") if isinstance(data, dict) else None
-                message = remote_error.get("message") if isinstance(remote_error, dict) else None
-                context_error = server_context_error(remote_error, "CONTEXT_BUDGET_EXCEEDED")
-                if context_error:
-                    raise context_error
-                raise ModelError(
-                    "EXTERNAL_SERVER_ERROR",
-                    self._redact(message) if message else f"The llama.cpp server returned HTTP {response.status}.",
-                    {"url": endpoint, "status": response.status, "response": self._redact(data)},
-                )
-            while True:
-                if self.cancel_event.is_set():
-                    raise ModelError("GENERATION_CANCELLED", "Generation was cancelled.")
-                line = response.readline()
-                if not line:
-                    break
-                decoded = line.decode("utf-8", errors="replace").strip()
-                if not decoded.startswith("data:"):
-                    continue
-                event = decoded[5:].strip()
-                if event == "[DONE]":
-                    terminal_received = True
-                    break
-                try:
-                    chunk = json.loads(event)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(chunk.get("usage"), dict):
-                    usage = chunk["usage"]
-                choices = chunk.get("choices")
-                if not isinstance(choices, list) or not choices:
-                    continue
-                choice = choices[0] if isinstance(choices[0], dict) else {}
-                delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-                text = delta.get("content")
-                if isinstance(text, str):
-                    content_parts.append(text)
-                reasoning = delta.get("reasoning_content")
-                if isinstance(reasoning, str):
-                    reasoning_parts.append(reasoning)
-                if choice.get("finish_reason") is not None:
-                    finish_reason = choice["finish_reason"]
+            ) as response:
+                if not 200 <= response.status < 300:
+                    raw = response.read()
+                    try:
+                        data = json.loads(raw.decode("utf-8")) if raw else {}
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        data = {}
+                    remote_error = data.get("error") if isinstance(data, dict) else None
+                    message = remote_error.get("message") if isinstance(remote_error, dict) else None
+                    context_error = server_context_error(remote_error, "CONTEXT_BUDGET_EXCEEDED")
+                    if context_error:
+                        raise context_error
+                    raise ModelError(
+                        "EXTERNAL_SERVER_ERROR",
+                        self._redact(message) if message else f"The llama.cpp server returned HTTP {response.status}.",
+                        {"url": endpoint, "status": response.status, "response": self._redact(data)},
+                    )
+                for line in self._generation.lines(response):
+                    decoded = line.decode("utf-8", errors="replace").strip()
+                    if not decoded.startswith("data:"):
+                        continue
+                    event = decoded[5:].strip()
+                    if event == "[DONE]":
+                        terminal_received = True
+                        break
+                    try:
+                        chunk = json.loads(event)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(chunk.get("usage"), dict):
+                        usage = chunk["usage"]
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                    text = delta.get("content")
+                    if isinstance(text, str):
+                        content_parts.append(text)
+                    reasoning = delta.get("reasoning_content")
+                    if isinstance(reasoning, str):
+                        reasoning_parts.append(reasoning)
+                    if choice.get("finish_reason") is not None:
+                        finish_reason = choice["finish_reason"]
         except ModelError:
             raise
         except (OSError, TimeoutError, AttributeError, ValueError, http.client.HTTPException) as error:
@@ -314,11 +290,6 @@ class ExternalServerBackend:
                 "The connection to the local llama.cpp server was interrupted.",
                 {"url": endpoint, "reason": self._redact(error)},
             ) from error
-        finally:
-            with self._connection_lock:
-                if self._connection is connection:
-                    self._connection = None
-            connection.close()
         if not terminal_received and finish_reason is None:
             raise ModelError(
                 "EXTERNAL_STREAM_INTERRUPTED",

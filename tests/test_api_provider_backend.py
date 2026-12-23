@@ -1,11 +1,11 @@
 import http.client
 import json
 import threading
-import time
 import unittest
 from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from tests.http_fixtures import assert_stream_cancelled, stalled_stream
 from backend.models.api_provider_backend import (
     ApiConnection,
     ApiProviderBackend,
@@ -130,19 +130,7 @@ class _FakeApiHandler(BaseHTTPRequestHandler):
             )
             return
         if model == "slow-model":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            type(self).slow_started.set()
-            try:
-                for index in range(100):
-                    chunk = {"choices": [{"delta": {"content": str(index)}, "finish_reason": None}]}
-                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
-                    self.wfile.flush()
-                    time.sleep(0.04)
-            except OSError:
-                pass
-            return
+            return stalled_stream(self)
         if model == "incomplete":
             body = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
         elif model == "stream-error":
@@ -654,32 +642,16 @@ class ApiProviderBackendTests(unittest.TestCase):
     def test_cancel_closes_the_active_stream(self):
         connection = self._connection()
         handler = _ApiChatHandler(self.backend, connection, "slow-model")
-        result = {}
-
-        def run_request():
-            try:
-                handler(
-                    messages=[{"role": "user", "content": "slow"}],
-                    temperature=1.0,
-                    top_p=0.95,
-                    top_k=64,
-                    max_tokens=100,
-                    seed=None,
-                    thinking=False,
-                )
-            except Exception as error:
-                result["error"] = error
-
-        self.backend.prepare_request()
-        thread = threading.Thread(target=run_request)
-        thread.start()
-        self.assertTrue(_FakeApiHandler.slow_started.wait(timeout=2))
-        self.backend.cancel()
-        thread.join(timeout=3)
-
-        self.assertFalse(thread.is_alive())
-        self.assertIsInstance(result.get("error"), ModelError)
-        self.assertEqual(result["error"].code, "GENERATION_CANCELLED")
+        assert_stream_cancelled(
+            self, _FakeApiHandler, handler,
+            messages=[{"role": "user", "content": "slow"}],
+            temperature=1.0,
+            top_p=0.95,
+            top_k=64,
+            max_tokens=100,
+            seed=None,
+            thinking=False,
+        )
 
     def test_preflight_enforces_provider_managed_runtime_and_declared_thinking(self):
         model = self.backend._model_info(self._connection(custom_images=True), "manual-model")

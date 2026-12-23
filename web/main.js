@@ -17,7 +17,7 @@ import { generateSequence, cancelSequence } from "./api/sequence.js";
 import { app } from "/scripts/app.js";
 import { selectProjector, cancel, clearMedia, diagnoseGGUFRuntime, disconnectApiProvider, freeComfyVram, generate, getApiProviderModels, getApiProviderPresets, getGuides, getModels, getOllamaStatus, getStatus, getSystemPrompt, probeApiProvider, probeExternalServer, refine, removeMedia, reorderMedia, unloadModel, uploadMedia } from "./api/h3studio.js";
 import { comfyVramIsAlreadyEmpty, createSessionId, fileCountFromDataTransfer, insertReferenceAtCaret, isChoiceMenuInteraction, isGuideMenuInteraction, isRuntimeMenuInteraction, moveOntoTarget, replacementTargetForFileDrop, replaceEventListener, vramReleaseReachedTarget } from "./compat.js";
-import { bindSettingsNavigation, generateModelSummaryMarkup, modelGlyph, promptEdits, settingsMarkup, settingsProviderFor, setupArt, syncSettingsNavigation } from "./settings.js";
+import { bindSettingsNavigation, directMemoryHint, generateModelSummaryMarkup, modelGlyph, promptEdits, settingsMarkup, settingsProviderFor, setupArt, syncSettingsNavigation } from "./settings.js";
 import {
   buildGeneratePayload,
   API_SAMPLING_FIELDS,
@@ -2394,7 +2394,12 @@ function syncProviderSettings() {
   else ollamaContext.removeAttribute("max");
   runtimeSettings.querySelector('[data-runtime-toggle="context"]').closest(".h3ps-runtime-control").hidden = provider !== "direct";
   runtimeSettings.querySelector('[data-runtime-toggle="kv"]').closest(".h3ps-runtime-control").hidden = provider !== "direct";
-  runtimeSettings.querySelector("[data-runtime-management]").textContent = "Changes apply to your next request.";
+  syncMemoryHint();
+}
+
+function syncMemoryHint() {
+  const hint = studio.settingsProvider === "direct" && directMemoryHint(studio, directModelForSettings());
+  studio.root.querySelector("[data-runtime-management]").textContent = hint || "Changes apply to your next request.";
 }
 
 function directModelRuntimeSuffix(model) {
@@ -2844,6 +2849,7 @@ function syncRuntimeSummary(result = null) {
   if (!studio) return;
   syncContextAvailability();
   syncAdvancedRuntimeControls();
+  syncMemoryHint();
   const customContextLabel = studio.contextTokens ? `${Number(studio.contextTokens).toLocaleString()}` : "Custom";
   studio.root.querySelector('[data-runtime-label="context"]').textContent = CONTEXT_LABELS[studio.contextProfile];
   studio.root.querySelector('[data-runtime-label="kv"]').textContent = KV_LABELS[studio.kvCache];

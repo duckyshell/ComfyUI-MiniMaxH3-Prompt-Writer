@@ -5,6 +5,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
+from tests.http_fixtures import assert_stream_cancelled, stalled_stream
 from backend.models.contract import ModelError
 from backend.models.external_server_backend import (
     ExternalServerBackend,
@@ -93,19 +94,7 @@ class _FakeLlamaHandler(BaseHTTPRequestHandler):
             self.wfile.write(encoded)
             return
         if payload.get("top_k") == 999:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            type(self).slow_started.set()
-            try:
-                for index in range(50):
-                    chunk = {"choices": [{"delta": {"content": str(index)}, "finish_reason": None}]}
-                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
-                    self.wfile.flush()
-                    time.sleep(0.05)
-            except OSError:
-                pass
-            return
+            return stalled_stream(self)
         if payload.get("top_k") == 998:
             delayed_chunks = [
                 {"choices": [{"delta": {"content": "SERVER_"}, "finish_reason": None}]},
@@ -500,31 +489,15 @@ class ExternalServerBackendTests(unittest.TestCase):
 
     def test_cancel_interrupts_stream_without_stopping_remote_server(self):
         handler = _RemoteChatHandler(self.backend, self.url, "gemma-test.gguf")
-        result: dict[str, object] = {}
-
-        def run_request():
-            try:
-                handler(
-                    messages=[{"role": "user", "content": "slow"}],
-                    temperature=1.0,
-                    top_p=0.95,
-                    top_k=999,
-                    max_tokens=1536,
-                    seed=42,
-                )
-            except Exception as error:  # Captured for assertion in the test thread.
-                result["error"] = error
-
-        self.backend.prepare_request()
-        thread = threading.Thread(target=run_request)
-        thread.start()
-        self.assertTrue(_FakeLlamaHandler.slow_started.wait(timeout=2))
-        self.backend.cancel()
-        thread.join(timeout=2)
-
-        self.assertFalse(thread.is_alive())
-        self.assertIsInstance(result.get("error"), ModelError)
-        self.assertEqual(result["error"].code, "GENERATION_CANCELLED")
+        assert_stream_cancelled(
+            self, _FakeLlamaHandler, handler,
+            messages=[{"role": "user", "content": "slow"}],
+            temperature=1.0,
+            top_p=0.95,
+            top_k=999,
+            max_tokens=1536,
+            seed=42,
+        )
         self.assertEqual(self.backend.probe_model({"url": self.url})["remote_model"], "gemma-test.gguf")
 
     def test_stream_tolerates_delayed_first_event(self):

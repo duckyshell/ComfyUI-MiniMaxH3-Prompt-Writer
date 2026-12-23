@@ -1,3 +1,21 @@
+export function directMemoryHint({ contextProfile, contextTokens, kvCache, thinking }, model) {
+  const hint = model?.memory_hint;
+  if (!hint || model.family !== "gguf") return "";
+  const auto = contextProfile === "auto";
+  const profiles = model.context_profiles;
+  const recommended = !profiles || profiles.includes(model.recommended_context) ? model.recommended_context : profiles[0];
+  const tier = auto ? recommended : contextProfile;
+  const tokens = tier === "custom" ? contextTokens : { low: 8, standard: 16, extended: 24, large: 32, maximum: 48 }[tier] * 1024;
+  if (!Number.isInteger(tokens) || tokens < 1024) return "";
+  const size = auto && thinking ? Math.max(tokens, 16384) : tokens;
+  if (model.native_context_tokens && size > model.native_context_tokens) return "";
+  const bytes = hint.weights + hint.projector + hint.bytes_per_token?.[kvCache === "f16" ? "f16" : "q8"] * size;
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  const components = hint.projector ? "Weights, vision and KV" : "Weights and KV";
+  const context = size % 1024 ? size.toLocaleString() : size / 1024 + "K";
+  return components + " ≈ " + (bytes / 2**30).toFixed(1) + " GiB at " + context + ". Runtime overhead varies.";
+}
+
 export function generateModelSummaryMarkup(icon) {
   return `
     <button class="h3ps-active-model" type="button" title="Open model settings" data-open-settings>

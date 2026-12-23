@@ -13,6 +13,7 @@ import folder_paths
 
 from .gguf_metadata import GGUFMetadataError, classify_gguf_file, read_gguf_metadata
 from .context import CONTEXT_PROFILES
+from .memory import gguf_memory_hint
 from .models.gguf_adapters import (
     QWEN_VISION_ADAPTER_IDS,
     architecture_adapter,
@@ -244,6 +245,7 @@ def _model_candidate(
         "context_profiles": context_profiles,
         "auto_context_ladder": qwen_context,
         "estimated_free_vram_mb": configured.get("estimated_free_vram_mb"),
+        "memory_hint": gguf_memory_hint(metadata, model_path, projector),
         "f16_kv_extra_mb_16k": configured.get("f16_kv_extra_mb_16k", 0),
         "thinking": bool(template_controls["enable_thinking"]),
         "discovery_status": "found",

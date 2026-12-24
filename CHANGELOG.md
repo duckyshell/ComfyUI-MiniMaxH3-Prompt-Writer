@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.2
+## 0.5.2 - 2026-12-24
 
 ### Sequence
 
@@ -17,7 +17,7 @@
 - Writer keeps the original Reference draft if a format correction fails or exceeds the available context. Local recovery drafts take less space when history is unchanged.
 - Cancelling a stalled Ollama, external llama.cpp or API request now releases its connection.
 
-## 0.5.1 (Comfy Registry only)
+### Writer node
 
 - Set up providers in Writer Settings and return to the node to choose a model.
 - Only one **Generate now** request runs at a time. Cancelling it or removing the node leaves other requests alone.

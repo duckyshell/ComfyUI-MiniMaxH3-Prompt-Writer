@@ -10,7 +10,7 @@ Open the Writer window to prepare prompts in ComfyUI. For H3 Video, you can also
 
 ComfyUI extension: **0.5.2** · [Download ZIP](../../releases/download/v0.5.2/H3-Prompt-Writer-ComfyUI-v0.5.2.zip) · [Installation](docs/INSTALLATION.md)
 
-Standalone for Windows: **0.1.12** · [Download ZIP](../../releases/download/standalone-v0.1.12/H3-Prompt-Writer-Standalone-Windows-v0.1.12.zip) · [Setup guide](standalone/README.md)
+Standalone for Windows: **0.1.13** · [Download ZIP](../../releases/download/standalone-v0.1.13/H3-Prompt-Writer-Standalone-Windows-v0.1.13.zip) · [Setup guide](standalone/README.md)
 
 ![H3 Video in Reference mode with five pictures, a video, an audio track and a shot-by-shot prompt](docs/assets/v0.5/reference-workspace.png)
 

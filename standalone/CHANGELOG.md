@@ -1,5 +1,13 @@
 # Standalone changelog
 
+## 0.1.13 - 2026-12-24
+
+- Sequence is less likely to repeat a clip by accident and keeps actions you ask to repeat.
+- If a Sequence fails or you cancel it, unfinished clips keep their previous prompts.
+- Picture, video and audio tags follow files when you change a clip's references. Writer flags missing references.
+- Ollama can expand Auto context for later clips. Writer keeps the original Reference draft if a format correction fails.
+- Cancelling a stalled request now releases the connection to Ollama, external llama.cpp or an API provider.
+
 ## 0.1.12 - 2026-12-13
 
 - Added tabs and History for H3 Video and H3 Image. Reopen a draft with its media and edits, or save just the brief.

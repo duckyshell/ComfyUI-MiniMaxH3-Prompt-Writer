@@ -1,20 +1,21 @@
-# H3 Prompt Writer Standalone v0.1.12
+# H3 Prompt Writer Standalone v0.1.13
 
 Standalone Windows version. ComfyUI is not required.
 
 ## Download
 
-Download **H3-Prompt-Writer-Standalone-Windows-v0.1.12.zip** from the release assets below.
+Download **H3-Prompt-Writer-Standalone-Windows-v0.1.13.zip** from the release assets below.
 
 Do not download **Source code (zip)** or **Source code (tar.gz)** for normal use.
 Do not install this package into ComfyUI `custom_nodes`.
 
 ## What's new
 
-- Added tabs and History for H3 Video and H3 Image. Reopen a draft with its media and edits, or save just the brief.
-- Queue prompt generation and refinement while you work in another tab.
-- Redesigned Settings and improved the light and dark themes.
-- Fixed a problem that could clear the selected local GGUF model after a reload.
+- Sequence is less likely to repeat a clip by accident and keeps actions you ask to repeat.
+- If a Sequence fails or you cancel it, unfinished clips keep their previous prompts.
+- Picture, video and audio tags follow files when you change a clip's references. Writer flags missing references.
+- Ollama can expand Auto context for later clips. Writer keeps the original Reference draft if a format correction fails.
+- Cancelling a stalled request now releases the connection to Ollama, external llama.cpp or an API provider.
 
 Start Standalone with `start.bat` first; the installed app needs the local server running at the same address.
 
@@ -43,4 +44,4 @@ libraries are not bundled.
 - Python 3.10 or newer, or `uv`
 - At least one configured provider
 
-Based on H3 Prompt Writer extension `0.5.0`.
+Based on H3 Prompt Writer extension `0.5.2`.

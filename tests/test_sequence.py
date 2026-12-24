@@ -231,11 +231,14 @@ class SequenceAssemblyTests(unittest.TestCase):
         plan={"context_tokens":100000,"max_output_tokens":2048}
         model={"family":"gguf","capabilities":{"images":False}}
         for finish in ["stop","length",None]:
-            complete=Mock(return_value={"choices":[{"finish_reason":finish,"message":{"content":"Unusual but completed plain text"}}]})
+            complete=Mock(return_value={"choices":[{"finish_reason":finish,"message":{"content":"Unusual but completed plain text"}}],
+                                        "usage":{"completion_tokens":12}})
             with patch("backend.h3_pipeline._audit",side_effect=AssertionError("no semantic validation")):
                 if finish=="stop":
                     result=run_h3_pipeline(model,assembled,"sequence-test",plan,complete=complete,count_text_tokens=lambda s:len(s)//4,is_cancelled=lambda:False,thinking=False,seed=None)
                     self.assertEqual(result["prompt"],"Unusual but completed plain text")
+                    self.assertEqual(result["output_tokens"], 12)
+                    self.assertGreater(result["tokens_per_second"], 0)
                 else:
                     with self.assertRaises(ModelError):run_h3_pipeline(model,assembled,"sequence-test",plan,complete=complete,count_text_tokens=lambda s:len(s)//4,is_cancelled=lambda:False,thinking=True,seed=None)
             self.assertEqual(complete.call_count,1)

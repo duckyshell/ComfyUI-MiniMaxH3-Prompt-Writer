@@ -249,6 +249,14 @@ function mount(node,host) {
   }
   let dead = false, operation = null, picker, message = "", noticeTimer, revision = 0, pending = null;
   let statusOnly = false;
+  // Comfy compares serialized widget strings when recording history. Use the
+  // same defaults on creation and restore so Undo does not create a new edit.
+  function normalizeState() {
+    const current = readState(node);
+    if (!current.invalid) field(node,"media_state").value = JSON.stringify(current);
+    return current;
+  }
+  normalizeState();
   const widget = node.addDOMWidget("h3_writer","h3_writer",root,{
     serialize:false, hideOnZoom:false, getMinHeight:() => 474,
   });
@@ -701,14 +709,13 @@ function mount(node,host) {
   node.onConfigure = function(...args) {
     cancelImport();
     const result = configure?.apply(this,args);
-    const s = state();
+    const s = normalizeState();
     submitted = responseProfile = undefined;
     clearPanel.hidden = true;
     if (s.generation) studio.discover().catch(()=>{});
     if (!s.invalid) {
       // A legacy one-shot keeps its selected seed, never a recurring request.
       delete node.properties.h3_reroll;
-      field(node,"media_state").value = JSON.stringify(s);
       // Old inline results were stored as h3_generated_prompt, not a Run preview.
       const answer = lastResult(node,s);
       if (answer) node.properties.h3_auto_prompt = answer;

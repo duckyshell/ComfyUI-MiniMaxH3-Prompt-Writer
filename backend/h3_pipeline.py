@@ -347,12 +347,21 @@ def run_h3_pipeline(
 
     prompt = text
     reasoning_tokens = count_text_tokens(reasoning_content) if reasoning_content else 0
-    if single_call:
+
+    def metrics():
         seconds = time.perf_counter() - generation_started
-        return {"prompt": text, "input_tokens": int(usage.get("prompt_tokens", 0)),
-                "output_tokens": int(usage.get("completion_tokens", 0)), "generation_seconds": round(seconds, 3),
-                "media_processing_seconds": round(media_processing_seconds, 3), **media_metrics,
-                "thinking_fallback": False, "format_repair_attempted": False,
+        output = int(usage.get("completion_tokens", 0))
+        return {
+            "input_tokens": int(usage.get("prompt_tokens", 0)),
+            "output_tokens": output,
+            "generation_seconds": round(seconds, 3),
+            "tokens_per_second": round(output / seconds, 2) if seconds > 0 else 0,
+            "media_processing_seconds": round(media_processing_seconds, 3),
+            **media_metrics,
+        }
+
+    if single_call:
+        return {"prompt": text, **metrics(), "thinking_fallback": False, "format_repair_attempted": False,
                 "primary_finish_reason": primary_finish_reason, "seed": seed}
     initial_audit, reference_policy_value, _, duration_seconds, _ = _audit(
         prompt,
@@ -488,16 +497,10 @@ def run_h3_pipeline(
         usage["prompt_tokens"] = int(usage.get("prompt_tokens", 0)) + int(repair_usage.get("prompt_tokens", 0))
         usage["completion_tokens"] = int(usage.get("completion_tokens", 0)) + format_repair_tokens
 
-    generation_seconds = time.perf_counter() - generation_started
-    output_tokens = int(usage.get("completion_tokens", 0))
     return {
         "prompt": prompt,
         "prompt_audit": initial_audit,
-        "input_tokens": int(usage.get("prompt_tokens", 0)),
-        "output_tokens": output_tokens,
-        "generation_seconds": round(generation_seconds, 3),
-        "media_processing_seconds": round(media_processing_seconds, 3),
-        **media_metrics,
+        **metrics(),
         "thinking_fallback": thinking_fallback,
         "thinking_attempt_tokens": thinking_attempt_tokens,
         "reasoning_tokens": reasoning_tokens,
@@ -510,5 +513,4 @@ def run_h3_pipeline(
         "format_repair_multimodal": format_repair_method == "multimodal reference correction",
         "format_repair_tokens": format_repair_tokens,
         "seed": seed,
-        "tokens_per_second": round(output_tokens / generation_seconds, 2) if generation_seconds > 0 else 0,
     }

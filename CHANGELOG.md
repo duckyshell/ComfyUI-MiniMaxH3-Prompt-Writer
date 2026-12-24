@@ -1,12 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
 
-- Sequence keeps unfinished edits after cancellation or failure and updates chunk tags when references change.
-- Writer uses less RAM for video outputs and writes smaller recovery drafts when history is unchanged.
-- Direct GGUF rechecks VRAM on vision changes. Auto can use a smaller measured context when the full request fits.
-- Direct GGUF shows a memory estimate when model metadata allows it. Cancelling a stalled provider request now releases its connection.
-- In Auto, Ollama and Direct GGUF can expand the context for later Sequence chunks. Writer keeps your Reference draft if a format correction fails or won't fit.
+### Sequence
+
+- Reduced unintended repetition between clips while keeping scene details and actions that the brief asks to repeat.
+- Closing Writer now lets an active Sequence finish in the background. Cancelling or failing a run keeps the previous text of unfinished chunks.
+- Picture, video and audio tags follow their references when a chunk changes. Removed references are marked so the same tag cannot silently point to a different file.
+- Auto context in Ollama and Direct GGUF can expand for later chunks. Direct GGUF now reports generation speed for Sequence in the console.
+
+### Memory and reliability
+
+- Fixed a case where adding a Writer node could clear the canvas Redo history after the first Undo.
+- The Writer node skips disconnected video outputs when ComfyUI provides the graph and cache information. Connected videos use fewer temporary frame copies.
+- Direct GGUF rechecks available VRAM when switching vision projectors. For measured models, Auto can use a smaller context if the full request and reply budget fit. Runtime shows a memory estimate when the GGUF metadata allows it.
+- Writer keeps the original Reference draft if a format correction fails or exceeds the available context. Local recovery drafts take less space when history is unchanged.
+- Cancelling a stalled Ollama, external llama.cpp or API request now releases its connection.
 
 ## 0.5.1 (Comfy Registry only)
 

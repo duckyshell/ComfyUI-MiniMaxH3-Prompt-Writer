@@ -127,17 +127,19 @@ export function bindCreativeBriefSize(editor, scope, storage) {
     }
     const css = getComputedStyle(editor);
     line = parseFloat(css.lineHeight);
-    const padding = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) +
-      parseFloat(css.borderTopWidth) + parseFloat(css.borderBottomWidth);
+    const border = parseFloat(css.borderTopWidth) + parseFloat(css.borderBottomWidth);
+    const padding = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) + border;
     const minimum = parseFloat(css.minHeight);
     ({ min, max } = briefRowRange(line, padding, minimum, panel.clientHeight));
     const top = editor.scrollTop;
-    if (!manual) {
+    // An overflowing field already reports its content height. Expanding it to measure
+    // an edit resets the native scroll position in Firefox, leaving the caret offscreen.
+    if (!manual && editor.scrollHeight <= editor.clientHeight) {
       editor.style.overflowY = "hidden";
-      fitTextarea(editor, minimum, 2);
+      fitTextarea(editor, minimum, border);
     }
     const height = manual ? padding + clamp(manual) * line :
-      Math.min(editor.offsetHeight, padding + Math.min(14, max) * line);
+      Math.min(editor.scrollHeight + border, padding + Math.min(14, max) * line);
     editor.style.height = Math.ceil(Math.max(minimum, height)) + "px";
     editor.style.overflowY = "auto";
     editor.toggleAttribute("data-brief-sized", !!manual);

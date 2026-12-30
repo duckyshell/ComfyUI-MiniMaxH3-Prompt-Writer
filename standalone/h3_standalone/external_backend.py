@@ -4,8 +4,42 @@ from __future__ import annotations
 
 import http.client
 import json
+from contextlib import suppress
+from socket import SHUT_RDWR, close as close_socket, socket as Socket
+from time import monotonic
 from typing import Any, Callable
 from urllib.parse import urlsplit
+
+
+class _ManagedResponseSocket(Socket):
+    """Poll cancellation below HTTPResponse's buffer, preserving its read timeout."""
+
+    def __init__(self, connected, cancel_event):
+        self._read_timeout = connected.gettimeout()
+        self._cancel_event = cancel_event
+        family, kind, protocol = connected.family, connected.type, connected.proto
+        descriptor = connected.detach()  # transfer the existing connected socket, not a new dial
+        try:
+            super().__init__(family, kind, protocol, fileno=descriptor)
+        except BaseException:
+            close_socket(descriptor)
+            raise
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        deadline = None if self._read_timeout is None else monotonic() + self._read_timeout
+        while True:
+            if self._cancel_event.is_set():
+                raise OSError("Managed generation cancelled.")
+            remaining = None if deadline is None else deadline - monotonic()
+            if remaining is not None and remaining <= 0:
+                raise TimeoutError("timed out")
+            self.settimeout(0.2 if remaining is None else min(0.2, remaining))
+            try:
+                return super().recv_into(buffer, nbytes, flags)
+            except TimeoutError:
+                # Handle short polling timeouts here; letting them reach
+                # SocketIO would poison HTTPResponse's buffered reader.
+                continue
 
 
 def _stream_with_reasoning(
@@ -19,22 +53,40 @@ def _stream_with_reasoning(
     connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=900)
     body = json.dumps(payload).encode("utf-8")
     with backend._connection_lock:
-        backend._connection = connection
+        backend._managed_stream_connection = connection
+        backend._managed_stream_socket = None
+    response = None
+
+    def check_cancelled():
+        if backend.cancel_event.is_set():
+            raise model_error("GENERATION_CANCELLED", "Generation was cancelled.")
+
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     finish_reason = None
     terminal_received = False
     usage: dict[str, Any] = {}
     try:
+        check_cancelled()
         connection.request(
             "POST",
             "/v1/chat/completions",
             body=body,
             headers={"Accept": "text/event-stream", "Content-Type": "application/json"},
         )
+        # Save the connected socket before HTTP/1.0 detaches it. A shutdown
+        # alone may not wake Windows until the server closes, so poll at the
+        # raw-read layer while keeping the original HTTP response parser.
+        with backend._connection_lock:
+            if connection.sock is not None:
+                connection.sock = _ManagedResponseSocket(connection.sock, backend.cancel_event)
+            backend._managed_stream_socket = connection.sock
+        check_cancelled()
         response = connection.getresponse()
+        check_cancelled()
         if not 200 <= response.status < 300:
             raw = response.read()
+            check_cancelled()
             try:
                 data = json.loads(raw.decode("utf-8")) if raw else {}
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -47,9 +99,9 @@ def _stream_with_reasoning(
                 {"url": endpoint, "status": response.status, "response": data},
             )
         while True:
-            if backend.cancel_event.is_set():
-                raise model_error("GENERATION_CANCELLED", "Generation was cancelled.")
+            check_cancelled()
             line = response.readline()
+            check_cancelled()
             if not line:
                 break
             decoded = line.decode("utf-8", errors="replace").strip()
@@ -78,6 +130,7 @@ def _stream_with_reasoning(
                 reasoning_parts.append(reasoning)
             if choice.get("finish_reason") is not None:
                 finish_reason = choice["finish_reason"]
+        check_cancelled()
     except model_error:
         raise
     except (OSError, TimeoutError, AttributeError, ValueError, http.client.HTTPException) as error:
@@ -89,10 +142,16 @@ def _stream_with_reasoning(
             {"url": endpoint, "reason": str(error)},
         ) from error
     finally:
+        # Only the generation worker closes its response/connection. Closing
+        # the buffered HTTPResponse from the cancel thread can block that thread.
         with backend._connection_lock:
-            if backend._connection is connection:
-                backend._connection = None
-        connection.close()
+            if backend._managed_stream_connection is connection:
+                backend._managed_stream_connection = backend._managed_stream_socket = None
+        try:
+            if response is not None:
+                response.close()
+        finally:
+            connection.close()
     if not terminal_received and finish_reason is None:
         raise model_error(
             "EXTERNAL_STREAM_INTERRUPTED",
@@ -206,6 +265,20 @@ def standalone_external_backend_class(
         def __init__(self) -> None:
             super().__init__()
             self._managed_model_info: dict[str, Any] = {}
+            self._managed_stream_connection = self._managed_stream_socket = None
+
+        def cancel(self) -> bool:
+            self.cancel_event.set()
+            with self._connection_lock:
+                active = self._managed_stream_connection
+                sock = self._managed_stream_socket or getattr(active, "sock", None)
+            if active is None:
+                # Preserve upstream behavior for non-stream lifecycle operations.
+                return super().cancel()
+            if sock is not None:
+                with suppress(OSError):
+                    sock.shutdown(SHUT_RDWR)
+            return True
 
         def configure_managed_model(self, model_info: dict[str, Any]) -> None:
             self._managed_model_info = model_info.copy()

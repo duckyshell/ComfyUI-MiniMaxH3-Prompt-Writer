@@ -14,6 +14,7 @@ class StandaloneStreamTests(unittest.TestCase):
             _connection_lock=threading.Lock(), cancel_event=threading.Event(),
         )
         with patch("h3_standalone.external_backend.http.client.HTTPConnection") as connection:
+            connection.return_value.sock = None  # This parser-only test has no actual TCP socket.
             response = connection.return_value.getresponse.return_value
             response.status = 200
             response.readline.side_effect = io.BytesIO(

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.3 - 2026-12-30
+
+- Fixed the Creative Brief jumping to the top while editing long text ([#62](https://github.com/duckyshell/ComfyUI-MiniMaxH3-Prompt-Writer/issues/62)).
+- Restored the previous HTTP transport for Ollama, external llama.cpp, and API providers to address Comfy Registry compatibility.
+
+Cancelling a stalled remote request follows the previous timeout behavior.
+
 ## 0.5.2 - 2026-12-24
 
 ### Sequence
